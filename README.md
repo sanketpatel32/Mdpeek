@@ -13,13 +13,13 @@ Mdpeek is being rebuilt as a pure Rust desktop application using GPUI. The forme
 
 </div>
 
-## What’s new in v3.4.0
+## What’s new in v3.4.1
 
 - View and annotate PDFs with freehand drawing, highlights, and notes, then save an annotated copy.
 - Open a built-in terminal with tabs and split panes. Use Spaces to keep folders, documents, and terminal layouts together.
 - Windows launches Mdpeek directly without opening a separate console window.
 
-[Download v3.4.0 for Windows, Linux, or macOS](https://github.com/sanketpatel32/Mdpeek/releases/tag/v3.4.0).
+[Download v3.4.1 for Windows, Linux, or macOS](https://github.com/sanketpatel32/Mdpeek/releases/tag/v3.4.1).
 
 ## Current native feature set
 
