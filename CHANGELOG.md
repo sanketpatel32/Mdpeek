@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [3.4.0] - 2026-12-02
+## [3.4.1] - 2026-12-02
 
 ### Added
 
@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Open the Windows app without showing a separate console window.
+- Recognize Ctrl+Shift+Backtick in the Windows terminal shortcut.
 - Protect against stale saves when the same file is open in multiple Spaces.
 
 ## [3.3.0] - 2026-12-02

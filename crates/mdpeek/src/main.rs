@@ -81,6 +81,8 @@ fn main() {
                 KeyBinding::new("ctrl-shift-tab", PreviousTab, editor),
                 KeyBinding::new("ctrl-q", Quit, editor),
                 KeyBinding::new("ctrl-shift-`", ToggleTerminal, Some("Mdpeek")),
+                // Windows GPUI emits a tilde and clears Shift for this key.
+                KeyBinding::new("ctrl-~", ToggleTerminal, Some("Mdpeek")),
                 KeyBinding::new("alt-f4", Quit, Some("Mdpeek")),
             ]);
 
