@@ -7,33 +7,40 @@ const RECENT_LIMIT: usize = 20;
 
 use serde::{Deserialize, Serialize};
 
+use crate::terminal_panel::TerminalLayout;
 use crate::workspace::write_file_atomically;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SessionState {
-    #[serde(default)]
-    pub open_paths: Vec<PathBuf>,
-    #[serde(default)]
+    #[serde(flatten)]
+    pub space: SpaceState,
+    pub other_spaces: Vec<SpaceState>,
+    pub active_space: usize,
     pub recent_paths: Vec<PathBuf>,
-    #[serde(default)]
-    pub active: usize,
-    #[serde(default)]
-    pub root_dir: Option<PathBuf>,
-    #[serde(default = "default_sidebar")]
-    pub sidebar_visible: bool,
-    #[serde(default)]
     pub dark_mode: bool,
 }
 
-impl Default for SessionState {
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpaceState {
+    pub name: String,
+    pub open_paths: Vec<PathBuf>,
+    pub active: usize,
+    pub root_dir: Option<PathBuf>,
+    pub sidebar_visible: bool,
+    pub terminal: TerminalLayout,
+}
+
+impl Default for SpaceState {
     fn default() -> Self {
         Self {
+            name: "Default".into(),
             open_paths: Vec::new(),
-            recent_paths: Vec::new(),
             active: 0,
             root_dir: None,
             sidebar_visible: true,
-            dark_mode: false,
+            terminal: TerminalLayout::default(),
         }
     }
 }
@@ -54,10 +61,6 @@ pub fn unique_existing_files(
 
 pub fn recent_files(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     unique_existing_files(paths).take(RECENT_LIMIT).collect()
-}
-
-fn default_sidebar() -> bool {
-    true
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -148,17 +151,39 @@ mod tests {
     #[test]
     fn session_defaults_are_empty_with_sidebar_visible() {
         let state = SessionState::default();
-        assert!(state.open_paths.is_empty());
-        assert!(state.sidebar_visible);
+        assert!(state.space.open_paths.is_empty());
+        assert!(state.space.sidebar_visible);
     }
     #[test]
     fn older_sessions_without_recents_still_load() {
         let state: SessionState =
             serde_json::from_str(r#"{"open_paths":["notes.md"],"active":0,"dark_mode":true}"#)
                 .unwrap();
-        assert_eq!(state.open_paths, [PathBuf::from("notes.md")]);
+        assert_eq!(state.space.open_paths, [PathBuf::from("notes.md")]);
         assert!(state.recent_paths.is_empty());
         assert!(state.dark_mode);
+    }
+
+    #[test]
+    fn spaces_round_trip_with_legacy_active_workspace_fields() {
+        let state: SessionState = serde_json::from_str(
+            r#"{"name":"Docs","root_dir":"docs","open_paths":["readme.md"],"active_space":1,
+            "other_spaces":[{"name":"Code","terminal":{"visible":true,"active":0,"tabs":[
+              {"cwd":"src","split":{"direction":"down","cwd":"tests"},"second_active":true}]}}]}"#,
+        )
+        .unwrap();
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json["name"], "Docs");
+        assert_eq!(json["open_paths"][0], "readme.md");
+        assert_eq!(json["active_space"], 1);
+        assert_eq!(
+            json["other_spaces"][0]["terminal"]["tabs"][0]["split"]["cwd"],
+            "tests"
+        );
+        assert_eq!(
+            json["other_spaces"][0]["terminal"]["tabs"][0]["second_active"],
+            true
+        );
     }
 
     #[test]

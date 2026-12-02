@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-02
+
+### Added
+
+- Native PDF viewing with page navigation, zoom, freehand ink, highlights, and notes. Save an annotated copy while preserving the source PDF.
+- Built-in terminal with tabs and splits, plus named Spaces that restore open documents, folders, and terminal layouts.
+
+### Fixed
+
+- Open the Windows app without showing a separate console window.
+- Protect against stale saves when the same file is open in multiple Spaces.
+
 ## [3.3.0] - 2026-12-02
 
 ### Changed

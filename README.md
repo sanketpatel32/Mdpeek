@@ -13,18 +13,18 @@ Mdpeek is being rebuilt as a pure Rust desktop application using GPUI. The forme
 
 </div>
 
-## What’s new in v3.3.0
+## What’s new in v3.4.0
 
-- A refreshed light and dark workspace with clearer tabs, Quick Open, and a responsive split view.
-- Native Mermaid flowcharts, a Markdown formatting toolbar, and expanded table editing.
-- Image annotation with PNG export and persistent editor settings.
-- The Windows executable displays the Mdpeek icon on the taskbar.
+- View and annotate PDFs with freehand drawing, highlights, and notes, then save an annotated copy.
+- Open a built-in terminal with tabs and split panes. Use Spaces to keep folders, documents, and terminal layouts together.
+- Windows launches Mdpeek directly without opening a separate console window.
 
-[Download v3.3.0 for Windows, Linux, or macOS](https://github.com/sanketpatel32/Mdpeek/releases/tag/v3.3.0).
+[Download v3.4.0 for Windows, Linux, or macOS](https://github.com/sanketpatel32/Mdpeek/releases/tag/v3.4.0).
 
 ## Current native feature set
 
 - Multi-tab Markdown, text, code, CSV/TSV, and image documents
+- PDF viewing with page navigation, zoom, freehand drawing, area highlights, and notes
 - Split, editor-only, and preview-only modes for text documents, plus image preview
 - Markdown rendering with GFM tables, task lists, frontmatter, MDX parsing, alert/callout surfaces, basic Mermaid flowcharts, and local images
 - Source editing with line numbers, indentation guides, folding, syntax highlighting, editor search/replace, Markdown autocomplete, formatting toolbar, and line operations
@@ -33,6 +33,9 @@ Mdpeek is being rebuilt as a pure Rust desktop application using GPUI. The forme
 - Wiki links (`[[Page]]`) and relative Markdown links open as documents
 - File explorer, heading outline, quick open (`Ctrl+P`), workspace content search (`Ctrl+Shift+F`), project-wide replace (`Ctrl+Shift+R`), daily notes (`Ctrl+Shift+D`), reopen closed tab, and reading mode (`F11`)
 - Session restoration for open documents, workspace, sidebar, theme, and active tab
+- A native terminal with PowerShell on Windows, your default shell on Linux and macOS, multiple tabs, and right or down splits
+- Named Spaces that restore folders, document tabs, and terminal layouts and working directories
+- On Windows, terminal restoration uses the last drive-letter directory reported by the PowerShell prompt.
 - Automatic reload for externally changed clean files
 - HTML, plain-text, and simple PDF export
 - Visual table editing at the cursor (`Ctrl+Alt+M`) with cell, row, column, movement, deletion, and alignment controls; copy tables as Markdown/CSV/TSV and fenced code blocks
@@ -45,6 +48,12 @@ Mdpeek is being rebuilt as a pure Rust desktop application using GPUI. The forme
 - Freehand image annotation with color/size controls and non-destructive PNG export
 - Document link checking (`Ctrl+Alt+I`)
 - Light and dark themes
+
+## Annotate a PDF
+
+Open a PDF from the explorer, **Open File**, or **Quick Open**. Use **Draw** for freehand lines, **Highlight** to drag over an area, or **Note** to put a comment on the page. **Undo** removes the latest annotation on the current page. **Save copy** writes a separate PDF with the annotations and preserves the original. Use the arrow keys or **Page Up** and **Page Down** to change pages, and press **N** in the viewer to add a note at the center of the page.
+
+Mdpeek renders one page at a time and frees the page image when you switch tabs. The viewer supports unencrypted PDFs up to 64 MiB.
 
 ## Screenshots
 
@@ -91,6 +100,8 @@ cargo run -p mdpeek -- README.md path/to/workspace
 | Open file | `Ctrl+O` |
 | Quick open | `Ctrl+P` |
 | Command palette | `Ctrl+Alt+P` |
+| Toggle terminal | `Ctrl+Shift+Backtick` |
+| Terminal copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` (`Cmd+C` / `Cmd+V` on macOS) |
 | Workspace search | `Ctrl+Shift+F` |
 | Workspace replace | `Ctrl+Shift+R` |
 | Insert snippet | `Ctrl+Shift+S` |
