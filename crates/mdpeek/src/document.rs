@@ -1,5 +1,6 @@
 use std::{
     cell::OnceCell,
+    io::Read as _,
     ops::Range,
     path::{Path, PathBuf},
     sync::OnceLock,
@@ -26,6 +27,8 @@ use crate::{
     editor_format::FormatOperation,
     math::{InlineMathPlugin, MathPlugin},
     mermaid::MermaidPlugin,
+    pdf_view::PdfView,
+    settings::file_identity,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +38,7 @@ pub enum DocumentKind {
     Code,
     Csv,
     Image,
+    Pdf,
     Unknown,
 }
 
@@ -51,6 +55,7 @@ impl DocumentKind {
             "txt" | "log" => Self::PlainText,
             "csv" | "tsv" => Self::Csv,
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif" => Self::Image,
+            "pdf" => Self::Pdf,
             "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "json" | "css" | "scss" | "less"
             | "html" | "htm" | "xml" | "vue" | "svelte" | "yml" | "yaml" | "toml" | "ini"
             | "cfg" | "conf" | "env" | "sh" | "bash" | "py" | "rb" | "go" | "rs" | "java" | "c"
@@ -61,7 +66,7 @@ impl DocumentKind {
     }
 
     pub fn is_text_editable(self) -> bool {
-        !matches!(self, Self::Image)
+        !matches!(self, Self::Image | Self::Pdf)
     }
 
     fn language(self, path: Option<&Path>) -> String {
@@ -161,6 +166,7 @@ pub struct DocumentView {
     mode: ViewMode,
     saved_value: String,
     dirty: bool,
+    pdf: Option<Entity<PdfView>>,
     modified_at: Option<SystemTime>,
     preview_zoom: f32,
     annotation_enabled: bool,
@@ -204,7 +210,7 @@ impl DocumentView {
         });
         let preview_source = renderable_source(kind, &content);
         let preview = cx.new(|cx| TextViewState::markdown(preview_source.as_str(), cx));
-        let _subscriptions = vec![cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
+        let mut subscriptions = vec![cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let value = this.editor.read(cx).value().to_string();
                 this.dirty = value != this.saved_value;
@@ -212,6 +218,19 @@ impl DocumentView {
                 cx.notify();
             }
         })];
+        let pdf = path
+            .as_ref()
+            .filter(|_| kind == DocumentKind::Pdf)
+            .map(|path| cx.new(|cx| PdfView::new(path.clone(), cx)));
+        if let Some(pdf) = &pdf {
+            subscriptions.push(cx.observe(pdf, |this, pdf, cx| {
+                let dirty = pdf.read(cx).is_dirty();
+                if this.dirty != dirty {
+                    this.dirty = dirty;
+                    cx.notify();
+                }
+            }));
+        }
 
         Self {
             path: path.clone(),
@@ -220,12 +239,13 @@ impl DocumentView {
             preview,
             mode: match kind {
                 DocumentKind::Markdown => ViewMode::Split,
-                DocumentKind::Csv | DocumentKind::Image => ViewMode::Preview,
+                DocumentKind::Csv | DocumentKind::Image | DocumentKind::Pdf => ViewMode::Preview,
                 _ => ViewMode::Edit,
             },
             headings: OnceCell::new(),
             saved_value: content,
             dirty: false,
+            pdf,
             modified_at: path
                 .as_ref()
                 .and_then(|path| std::fs::metadata(path).ok())
@@ -238,7 +258,7 @@ impl DocumentView {
             current_annotation: None,
             annotation_bounds: None,
             owner: None,
-            _subscriptions,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -260,6 +280,10 @@ impl DocumentView {
         self.dirty
     }
 
+    pub fn pdf(&self) -> Option<Entity<PdfView>> {
+        self.pdf.clone()
+    }
+
     pub fn value(&self, cx: &App) -> String {
         self.editor.read(cx).value().to_string()
     }
@@ -269,6 +293,9 @@ impl DocumentView {
     }
 
     pub fn editor_focus(&self, cx: &App) -> Option<FocusHandle> {
+        if let Some(pdf) = &self.pdf {
+            return Some(pdf.read(cx).focus());
+        }
         (self.kind.is_text_editable() && self.mode != ViewMode::Preview)
             .then(|| self.editor.focus_handle(cx))
     }
@@ -350,7 +377,10 @@ impl DocumentView {
         }
         self.editor.update(cx, |editor, cx| {
             let value = editor.value();
-            let offset = offset.min(value.len());
+            let mut offset = offset.min(value.len());
+            while offset > 0 && !value.is_char_boundary(offset) {
+                offset -= 1;
+            }
             let mut line = 0u32;
             let mut character = 0u32;
             for ch in value[..offset].chars() {
@@ -497,9 +527,22 @@ impl DocumentView {
         }
     }
 
-    pub fn mark_saved(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let value = self.value(cx);
+    pub fn save(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Result<()> {
+        anyhow::ensure!(self.kind.is_text_editable(), "this document uses Save copy");
         let kind = DocumentKind::from_path(&path);
+        anyhow::ensure!(
+            kind != DocumentKind::Pdf,
+            "use Export PDF to create a PDF from text"
+        );
+        if self.path.as_ref().is_some_and(|original| {
+            original == &path
+                || file_identity(original) == file_identity(&path)
+                || same_file::is_same_file(original, &path).unwrap_or(false)
+        }) {
+            check_disk_version(&path, &self.saved_value)?;
+        }
+        let value = self.value(cx);
+        std::fs::write(&path, &value)?;
         if kind != self.kind {
             self.kind = kind;
             self.refresh_preview(&value, cx);
@@ -511,12 +554,20 @@ impl DocumentView {
             .and_then(|metadata| metadata.modified().ok());
         self.path = Some(path);
         cx.notify();
+        Ok(())
     }
 
     pub fn reload_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         let Some(path) = self.path.clone() else {
             return Ok(());
         };
+        if let Some(pdf) = &self.pdf {
+            pdf.update(cx, |pdf, cx| pdf.reload(window, cx))?;
+            self.modified_at = std::fs::metadata(&path)
+                .and_then(|metadata| metadata.modified())
+                .ok();
+            return Ok(());
+        }
         let content = std::fs::read_to_string(&path)?;
         self.editor.update(cx, |editor, cx| {
             editor.set_value(content.clone(), window, cx);
@@ -1069,10 +1120,22 @@ impl DocumentView {
                                 document.reveal_fragment(fragment, window, cx);
                             });
                         } else {
+                            let raw = url.as_str();
+                            let target = raw
+                                .split('#')
+                                .next()
+                                .unwrap_or(raw)
+                                .split('?')
+                                .next()
+                                .unwrap_or(raw);
+                            if target.is_empty() {
+                                return;
+                            }
+                            let decoded = crate::links::percent_decode(target);
                             let path = base
                                 .as_ref()
-                                .map(|base| base.join(url.as_str()))
-                                .unwrap_or_else(|| PathBuf::from(url.as_str()));
+                                .map(|base| base.join(&decoded))
+                                .unwrap_or_else(|| PathBuf::from(&decoded));
                             if path.exists()
                                 && let Some(owner) = owner.clone()
                             {
@@ -1301,6 +1364,9 @@ impl DocumentView {
 
 impl Render for DocumentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(pdf) = &self.pdf {
+            return pdf.clone().into_any_element();
+        }
         let viewport_width = window.viewport_size().width;
         let workspace_width = self
             .owner
@@ -1322,6 +1388,7 @@ impl Render for DocumentView {
                     .child(self.render_content(compact, cx)),
             )
             .child(self.render_status(compact, cx))
+            .into_any_element()
     }
 }
 
@@ -1491,11 +1558,33 @@ fn decode_wiki_target(encoded: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn check_disk_version(path: &Path, saved: &str) -> Result<()> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut bytes = Vec::new();
+    file.take(saved.len() as u64 + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        bytes == saved.as_bytes(),
+        "the file changed on disk. Use Save As to keep your edits separately"
+    );
+    Ok(())
+}
+
 pub fn read_document(path: &Path) -> Result<(String, DocumentKind)> {
+    const MAX_TEXT_BYTES: u64 = 32 * 1024 * 1024;
     let kind = DocumentKind::from_path(path);
-    let content = if kind == DocumentKind::Image {
+    let content = if !kind.is_text_editable() {
         String::new()
     } else {
+        let size = std::fs::metadata(path)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        if size > MAX_TEXT_BYTES {
+            anyhow::bail!("file is too large to edit ({size} bytes, limit is {MAX_TEXT_BYTES})");
+        }
         std::fs::read_to_string(path)?
     };
     Ok((content, kind))
@@ -1514,7 +1603,18 @@ mod tests {
 
 #[cfg(test)]
 mod outline_tests {
-    use super::{DocumentKind, markdown_headings};
+    use super::{DocumentKind, Path, check_disk_version, markdown_headings};
+
+    #[test]
+    fn saving_rejects_a_stale_buffer_even_when_the_file_length_matches() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(check_disk_version(&path, &saved).is_ok());
+        let stale = saved.replacen("[package]", "[options]", 1);
+        assert_ne!(stale, saved);
+        assert_eq!(stale.len(), saved.len());
+        assert!(check_disk_version(&path, &stale).is_err());
+    }
 
     #[test]
     fn outline_uses_markdown_heading_positions_and_skips_code_and_frontmatter() {

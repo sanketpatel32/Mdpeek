@@ -1,3 +1,5 @@
+#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
+
 mod annotation;
 mod app;
 mod completion;
@@ -9,8 +11,12 @@ mod export;
 mod links;
 mod math;
 mod mermaid;
+mod pdf;
+mod pdf_view;
 mod settings;
 mod table;
+mod terminal;
+mod terminal_panel;
 mod text_transform;
 mod workspace;
 
@@ -20,8 +26,8 @@ use app::{
     LinkSelection, Mdpeek, MoveLinesDown, MoveLinesUp, NavigateBack, NavigateForward, NewTab,
     NextTab, OpenFile, OpenFolder, OpenSettings, PreviousTab, QuickOpen, Quit, QuoteSelection,
     ReloadFile, ReopenClosedTab, Save, SaveAs, SnippetPicker, StrikethroughSelection, ToggleEdit,
-    ToggleReading, ToggleSidebar, ToggleTheme, WorkspaceReplace, WorkspaceSearch, ZoomIn, ZoomOut,
-    ZoomReset,
+    ToggleReading, ToggleSidebar, ToggleTerminal, ToggleTheme, WorkspaceReplace, WorkspaceSearch,
+    ZoomIn, ZoomOut, ZoomReset,
 };
 use gpui_kit::*;
 
@@ -30,49 +36,51 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {
             gpui_kit::init(cx);
+            let editor = Some("Mdpeek && !TerminalPane");
             cx.bind_keys([
-                KeyBinding::new("ctrl-n", NewTab, Some("Mdpeek")),
-                KeyBinding::new("ctrl-o", OpenFile, Some("Mdpeek")),
-                KeyBinding::new("alt-left", NavigateBack, Some("Mdpeek")),
-                KeyBinding::new("alt-right", NavigateForward, Some("Mdpeek")),
-                KeyBinding::new("ctrl-=", ZoomIn, Some("Mdpeek")),
-                KeyBinding::new("ctrl--", ZoomOut, Some("Mdpeek")),
-                KeyBinding::new("ctrl-0", ZoomReset, Some("Mdpeek")),
-                KeyBinding::new("ctrl-,", OpenSettings, Some("Mdpeek")),
-                KeyBinding::new("ctrl-p", QuickOpen, Some("Mdpeek")),
-                KeyBinding::new("ctrl-shift-f", WorkspaceSearch, Some("Mdpeek")),
-                KeyBinding::new("ctrl-shift-r", WorkspaceReplace, Some("Mdpeek")),
-                KeyBinding::new("ctrl-shift-d", DailyNote, Some("Mdpeek")),
-                KeyBinding::new("ctrl-shift-s", SnippetPicker, Some("Mdpeek")),
-                KeyBinding::new("ctrl-alt-i", CheckLinks, Some("Mdpeek")),
-                KeyBinding::new("ctrl-alt-m", EditTable, Some("Mdpeek")),
-                KeyBinding::new("ctrl-g", GoToLine, Some("Mdpeek")),
-                KeyBinding::new("ctrl-d", DuplicateLines, Some("Mdpeek")),
-                KeyBinding::new("ctrl-i", ItalicSelection, Some("Mdpeek")),
-                KeyBinding::new("ctrl-`", InlineCodeSelection, Some("Mdpeek")),
-                KeyBinding::new("ctrl-k", LinkSelection, Some("Mdpeek")),
-                KeyBinding::new("ctrl-shift-x", StrikethroughSelection, Some("Mdpeek")),
-                KeyBinding::new("ctrl->", QuoteSelection, Some("Mdpeek")),
-                KeyBinding::new("alt-up", MoveLinesUp, Some("Mdpeek")),
-                KeyBinding::new("alt-down", MoveLinesDown, Some("Mdpeek")),
-                KeyBinding::new("ctrl-j", JoinLines, Some("Mdpeek")),
+                KeyBinding::new("ctrl-n", NewTab, editor),
+                KeyBinding::new("ctrl-o", OpenFile, editor),
+                KeyBinding::new("alt-left", NavigateBack, editor),
+                KeyBinding::new("alt-right", NavigateForward, editor),
+                KeyBinding::new("ctrl-=", ZoomIn, editor),
+                KeyBinding::new("ctrl--", ZoomOut, editor),
+                KeyBinding::new("ctrl-0", ZoomReset, editor),
+                KeyBinding::new("ctrl-,", OpenSettings, editor),
+                KeyBinding::new("ctrl-p", QuickOpen, editor),
+                KeyBinding::new("ctrl-shift-f", WorkspaceSearch, editor),
+                KeyBinding::new("ctrl-shift-r", WorkspaceReplace, editor),
+                KeyBinding::new("ctrl-shift-d", DailyNote, editor),
+                KeyBinding::new("ctrl-shift-s", SnippetPicker, editor),
+                KeyBinding::new("ctrl-alt-i", CheckLinks, editor),
+                KeyBinding::new("ctrl-alt-m", EditTable, editor),
+                KeyBinding::new("ctrl-g", GoToLine, editor),
+                KeyBinding::new("ctrl-d", DuplicateLines, editor),
+                KeyBinding::new("ctrl-i", ItalicSelection, editor),
+                KeyBinding::new("ctrl-`", InlineCodeSelection, editor),
+                KeyBinding::new("ctrl-k", LinkSelection, editor),
+                KeyBinding::new("ctrl-shift-x", StrikethroughSelection, editor),
+                KeyBinding::new("ctrl->", QuoteSelection, editor),
+                KeyBinding::new("alt-up", MoveLinesUp, editor),
+                KeyBinding::new("alt-down", MoveLinesDown, editor),
+                KeyBinding::new("ctrl-j", JoinLines, editor),
                 KeyBinding::new("ctrl-alt-p", CommandPalette, Some("Mdpeek")),
-                KeyBinding::new("f11", ToggleReading, Some("Mdpeek")),
-                KeyBinding::new("ctrl-shift-e", OpenFolder, Some("Mdpeek")),
-                KeyBinding::new("ctrl-s", Save, Some("Mdpeek")),
-                KeyBinding::new("ctrl-alt-s", SaveAs, Some("Mdpeek")),
-                KeyBinding::new("ctrl-w", CloseTab, Some("Mdpeek")),
-                KeyBinding::new("ctrl-e", ToggleEdit, Some("Mdpeek")),
-                KeyBinding::new("ctrl-b", ToggleSidebar, Some("Mdpeek")),
-                KeyBinding::new("ctrl-shift-l", ToggleTheme, Some("Mdpeek")),
-                KeyBinding::new("ctrl-r", ReloadFile, Some("Mdpeek")),
-                KeyBinding::new("ctrl-alt-t", ReopenClosedTab, Some("Mdpeek")),
-                KeyBinding::new("ctrl-shift-h", ExportHtml, Some("Mdpeek")),
-                KeyBinding::new("ctrl-shift-t", ExportText, Some("Mdpeek")),
-                KeyBinding::new("ctrl-shift-p", ExportPdf, Some("Mdpeek")),
-                KeyBinding::new("ctrl-tab", NextTab, Some("Mdpeek")),
-                KeyBinding::new("ctrl-shift-tab", PreviousTab, Some("Mdpeek")),
-                KeyBinding::new("ctrl-q", Quit, Some("Mdpeek")),
+                KeyBinding::new("f11", ToggleReading, editor),
+                KeyBinding::new("ctrl-shift-e", OpenFolder, editor),
+                KeyBinding::new("ctrl-s", Save, editor),
+                KeyBinding::new("ctrl-alt-s", SaveAs, editor),
+                KeyBinding::new("ctrl-w", CloseTab, editor),
+                KeyBinding::new("ctrl-e", ToggleEdit, editor),
+                KeyBinding::new("ctrl-b", ToggleSidebar, editor),
+                KeyBinding::new("ctrl-shift-l", ToggleTheme, editor),
+                KeyBinding::new("ctrl-r", ReloadFile, editor),
+                KeyBinding::new("ctrl-alt-t", ReopenClosedTab, editor),
+                KeyBinding::new("ctrl-shift-h", ExportHtml, editor),
+                KeyBinding::new("ctrl-shift-t", ExportText, editor),
+                KeyBinding::new("ctrl-shift-p", ExportPdf, editor),
+                KeyBinding::new("ctrl-tab", NextTab, editor),
+                KeyBinding::new("ctrl-shift-tab", PreviousTab, editor),
+                KeyBinding::new("ctrl-q", Quit, editor),
+                KeyBinding::new("ctrl-shift-`", ToggleTerminal, Some("Mdpeek")),
                 KeyBinding::new("alt-f4", Quit, Some("Mdpeek")),
             ]);
 

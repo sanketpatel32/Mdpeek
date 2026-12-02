@@ -125,6 +125,9 @@ pub fn search_files(root: &Path, query: &str, limit: usize) -> Vec<SearchMatch> 
     }
     let mut matches = Vec::new();
     for path in collect_files(root, 1_000) {
+        if crate::document::DocumentKind::from_path(&path) == crate::document::DocumentKind::Pdf {
+            continue;
+        }
         if matches.len() >= limit {
             break;
         }

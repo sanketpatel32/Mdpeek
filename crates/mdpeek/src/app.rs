@@ -9,8 +9,8 @@ use std::{
 };
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _, Theme,
-    ThemeMode, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+    StyledExt as _, Theme, ThemeMode, WindowExt as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     command::{Command, CommandGroup, CommandItem, CommandState},
@@ -38,6 +38,9 @@ use crate::workspace::{
     SearchMatch, build_file_items, collect_files, file_tree_id, resolve_tree_path, search_files,
     write_file_atomically,
 };
+
+mod spaces;
+use spaces::{LiveSpace, OtherSpace};
 
 actions!(
     mdpeek,
@@ -81,6 +84,7 @@ actions!(
         WorkspaceSearchPick,
         WorkspaceReplace,
         ToggleReading,
+        ToggleTerminal,
         OpenFolder,
         Save,
         SaveAs,
@@ -106,15 +110,14 @@ actions!(
 );
 
 pub struct Mdpeek {
-    documents: Vec<Entity<DocumentView>>,
-    active: usize,
+    space: LiveSpace,
+    other_spaces: Vec<OtherSpace>,
+    active_space: usize,
     tab_scroll: ScrollHandle,
     tab_layout: Option<(Pixels, usize, usize)>,
-    closed_paths: Vec<PathBuf>,
+    visible_pdf: Option<Entity<crate::pdf_view::PdfView>>,
     recent_paths: Vec<PathBuf>,
     restoring: bool,
-    sidebar_visible: bool,
-    root_dir: Option<PathBuf>,
     tree_state: Entity<TreeState>,
     status_message: Option<SharedString>,
     quick_open: Entity<CommandState>,
@@ -123,9 +126,8 @@ pub struct Mdpeek {
     snippet_picker: Entity<CommandState>,
     search_results: Vec<SearchMatch>,
     reading_mode: bool,
-    navigation_history: Vec<PathBuf>,
-    navigation_index: usize,
     settings: AppSettings,
+    quitting: bool,
     focus_handle: FocusHandle,
 }
 
@@ -210,6 +212,8 @@ fn command_palette_entries() -> Vec<(&'static str, &'static str)> {
         ("Open settings", "Ctrl+,"),
         ("Quit", "Ctrl+Q"),
         ("Copy file path", ""),
+        ("Toggle terminal", "Ctrl+Shift+Backtick"),
+        ("New Space", ""),
     ]
 }
 
@@ -341,21 +345,24 @@ impl Mdpeek {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, initial_paths: &[PathBuf]) -> Self {
         let session = load_session();
         let mut this = Self {
-            documents: Vec::new(),
-            active: 0,
+            space: LiveSpace::default(),
+            active_space: session.active_space.min(session.other_spaces.len()),
+            other_spaces: session
+                .other_spaces
+                .into_iter()
+                .map(OtherSpace::Saved)
+                .collect(),
             tab_scroll: ScrollHandle::new(),
             tab_layout: None,
-            closed_paths: Vec::new(),
+            visible_pdf: None,
             recent_paths: recent_files(
                 session
                     .recent_paths
                     .iter()
-                    .chain(session.open_paths.iter().rev())
+                    .chain(session.space.open_paths.iter().rev())
                     .cloned(),
             ),
             restoring: true,
-            sidebar_visible: session.sidebar_visible,
-            root_dir: None,
             tree_state: cx.new(|cx| TreeState::new(cx)),
             status_message: None,
             quick_open: cx.new(|cx| CommandState::new(window, cx)),
@@ -364,9 +371,8 @@ impl Mdpeek {
             snippet_picker: cx.new(|cx| CommandState::new(window, cx)),
             search_results: Vec::new(),
             reading_mode: false,
-            navigation_history: Vec::new(),
-            navigation_index: 0,
             settings: load_settings(),
+            quitting: false,
             focus_handle: cx.focus_handle(),
         };
         let mode = if session.dark_mode {
@@ -375,40 +381,20 @@ impl Mdpeek {
             ThemeMode::Light
         };
         apply_theme(mode, cx);
-        if let Some(root) = session.root_dir.filter(|root| root.is_dir()) {
-            this.open_folder(root, cx);
-            this.sidebar_visible = session.sidebar_visible;
-            this.clear_status(cx);
-        }
-        if initial_paths.is_empty() {
-            let active_path = session
-                .open_paths
-                .get(session.active)
-                .map(|path| file_identity(path));
-            for path in unique_existing_files(session.open_paths) {
-                this.open_path(path, window, cx);
-            }
-            this.active = active_path
-                .as_ref()
-                .and_then(|path| this.document_index(path, cx))
-                .unwrap_or_else(|| session.active.min(this.documents.len().saturating_sub(1)));
-        } else {
-            this.restoring = false;
-            for path in initial_paths {
-                if path.is_dir() {
-                    this.open_folder(path.clone(), cx);
-                } else {
-                    this.open_path(path.clone(), window, cx);
-                }
-            }
-        }
+        this.restore_space(session.space, window, cx);
+        this.refresh_space(window, cx);
         this.restoring = false;
-        this.sync_explorer_selection(cx);
-        this.focus_active(window, cx);
+        for path in initial_paths {
+            if path.is_dir() {
+                this.open_folder(path.clone(), cx);
+            } else {
+                this.open_path(path.clone(), window, cx);
+            }
+        }
         let owner = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
             if let Some(owner) = owner.upgrade() {
-                owner.read(cx).persist(cx);
+                return owner.update(cx, |this, cx| this.request_quit(window, cx));
             }
             true
         });
@@ -439,22 +425,15 @@ impl Mdpeek {
         if self.restoring {
             return;
         }
-        let open_paths: Vec<_> = self
-            .documents
-            .iter()
-            .filter_map(|document| document.read(cx).path.clone())
-            .collect();
-        let active = self
-            .active_document()
-            .and_then(|document| document.read(cx).path.as_ref())
-            .and_then(|path| open_paths.iter().position(|open| open == path))
-            .unwrap_or(0);
         let state = SessionState {
-            open_paths,
+            space: self.space.snapshot(cx),
+            other_spaces: self
+                .other_spaces
+                .iter()
+                .map(|space| space.snapshot(cx))
+                .collect(),
+            active_space: self.active_space,
             recent_paths: self.recent_paths.clone(),
-            active,
-            root_dir: self.root_dir.clone(),
-            sidebar_visible: self.sidebar_visible,
             dark_mode: cx.theme().is_dark(),
         };
         if let Err(error) = save_session(&state) {
@@ -462,8 +441,175 @@ impl Mdpeek {
         }
     }
 
+    fn dirty_documents(&self, cx: &App) -> Vec<Entity<DocumentView>> {
+        self.open_documents()
+            .filter(|document| document.read(cx).is_dirty())
+            .cloned()
+            .collect()
+    }
+
+    fn open_documents(&self) -> impl Iterator<Item = &Entity<DocumentView>> {
+        self.space
+            .documents
+            .iter()
+            .chain(self.other_spaces.iter().flat_map(OtherSpace::documents))
+    }
+
+    fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.quitting {
+            return true;
+        }
+        let dirty = self.dirty_documents(cx);
+        if dirty.is_empty() {
+            self.persist(cx);
+            return true;
+        }
+        self.confirm_quit_with_dirty(dirty, window, cx);
+        false
+    }
+
+    fn quit_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dirty_documents(cx).is_empty() {
+            self.persist(cx);
+            cx.quit();
+            return;
+        }
+        let dirty = self.dirty_documents(cx);
+        self.confirm_quit_with_dirty(dirty, window, cx);
+    }
+
+    fn confirm_quit_with_dirty(
+        &mut self,
+        dirty: Vec<Entity<DocumentView>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count = dirty.len();
+        let untitled = dirty
+            .iter()
+            .filter(|document| document.read(cx).path.is_none())
+            .count();
+        let annotated_pdfs = dirty
+            .iter()
+            .filter(|document| document.read(cx).kind == DocumentKind::Pdf)
+            .count();
+        let mut message = format!(
+            "{count} document{} ha{} unsaved changes.",
+            if count == 1 { "" } else { "s" },
+            if count == 1 { "s" } else { "ve" },
+        );
+        if untitled > 0 {
+            message.push_str(&format!(
+                " {untitled} untitled document{} cannot be saved automatically.",
+                if untitled == 1 { "" } else { "s" },
+            ));
+        }
+        if annotated_pdfs > 0 {
+            message.push_str(" Use Save copy on each edited PDF before quitting.");
+        }
+        let owner = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let owner = owner.clone();
+            let message = message.clone();
+            dialog
+                .title("Unsaved changes")
+                .w(px(460.))
+                .content(move |content, _, _cx| {
+                    let save_owner = owner.clone();
+                    let discard_owner = owner.clone();
+                    content.child(
+                        v_flex()
+                            .w_full()
+                            .gap_3()
+                            .p_4()
+                            .child(div().text_sm().child(message.clone()))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("quit-cancel")
+                                            .outline()
+                                            .label("Cancel")
+                                            .on_click(move |_, window, cx| {
+                                                window.close_dialog(cx);
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("quit-discard")
+                                            .outline()
+                                            .label("Quit without saving")
+                                            .on_click(move |_, window, cx| {
+                                                window.close_dialog(cx);
+                                                _ = discard_owner.update(cx, |this, cx| {
+                                                    this.quitting = true;
+                                                    this.persist(cx);
+                                                    cx.quit();
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("quit-save-all")
+                                            .primary()
+                                            .disabled(untitled > 0 || annotated_pdfs > 0)
+                                            .label("Save all & quit")
+                                            .on_click(move |_, window, cx| {
+                                                window.close_dialog(cx);
+                                                _ = save_owner.update(cx, |this, cx| {
+                                                    this.save_all_and_quit(cx);
+                                                });
+                                            }),
+                                    ),
+                            ),
+                    )
+                })
+        });
+    }
+
+    fn save_all_and_quit(&mut self, cx: &mut Context<Self>) {
+        let dirty = self.dirty_documents(cx);
+        let mut paths = HashSet::new();
+        let mut files = HashSet::new();
+        for document in &dirty {
+            if let Some(path) = document.read(cx).path.as_ref()
+                && (!paths.insert(file_identity(path))
+                    || same_file::Handle::from_path(path).is_ok_and(|file| !files.insert(file)))
+            {
+                self.set_status(
+                    format!(
+                        "Resolve unsaved edits to {} in each Space before quitting",
+                        path.display()
+                    ),
+                    cx,
+                );
+                return;
+            }
+        }
+        let mut failed = false;
+        for document in dirty {
+            let Some(path) = document.read(cx).path.clone() else {
+                continue;
+            };
+            if let Err(error) = document.update(cx, |document, cx| document.save(path.clone(), cx))
+            {
+                failed = true;
+                self.set_status(
+                    format!("Quit cancelled. Could not save {}: {error}", path.display()),
+                    cx,
+                );
+            }
+        }
+        if failed {
+            return;
+        }
+        self.quitting = true;
+        self.persist(cx);
+        cx.quit();
+    }
+
     fn active_document(&self) -> Option<Entity<DocumentView>> {
-        self.documents.get(self.active).cloned()
+        self.space.documents.get(self.space.active).cloned()
     }
 
     fn remember_path(&mut self, path: PathBuf) {
@@ -472,7 +618,7 @@ impl Mdpeek {
     }
 
     fn document_index(&self, identity: &StdPath, cx: &App) -> Option<usize> {
-        self.documents.iter().position(|document| {
+        self.space.documents.iter().position(|document| {
             document
                 .read(cx)
                 .path
@@ -490,7 +636,7 @@ impl Mdpeek {
     }
 
     fn sync_explorer_selection(&self, cx: &mut Context<Self>) {
-        let id = self.root_dir.as_deref().and_then(|root| {
+        let id = self.space.root_dir.as_deref().and_then(|root| {
             let document = self.active_document()?;
             let path = document.read(cx).path.as_deref()?;
             path.starts_with(root)
@@ -517,8 +663,8 @@ impl Mdpeek {
             document.apply_editor_settings(&settings, window, cx);
         });
         cx.observe(&document, |_, _, cx| cx.notify()).detach();
-        self.documents.push(document);
-        self.active = self.documents.len() - 1;
+        self.space.documents.push(document);
+        self.space.active = self.space.documents.len() - 1;
     }
 
     pub(crate) fn copy_file_path(&mut self, cx: &mut Context<Self>) {
@@ -558,7 +704,7 @@ impl Mdpeek {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Open Markdown, text, code, or image files".into()),
+            prompt: Some("Open Markdown, text, code, image, or PDF files".into()),
         });
 
         cx.spawn_in(window, async move |this, window| {
@@ -602,9 +748,9 @@ impl Mdpeek {
         self.tree_state.update(cx, |tree, cx| {
             tree.set_items(items, cx);
         });
-        self.root_dir = Some(path.clone());
+        self.space.root_dir = Some(path.clone());
         self.sync_explorer_selection(cx);
-        self.sidebar_visible = true;
+        self.space.sidebar_visible = true;
         self.set_status(format!("Opened {}", path.display()), cx);
         self.persist(cx);
     }
@@ -622,8 +768,8 @@ impl Mdpeek {
     ) {
         let path = std::path::absolute(&path).unwrap_or(path);
         if let Some(index) = self.document_index(&file_identity(&path), cx) {
-            let switched_tabs = self.active != index;
-            self.active = index;
+            let switched_tabs = self.space.active != index;
+            self.space.active = index;
             if record && switched_tabs {
                 self.record_navigation(path.clone());
             }
@@ -653,24 +799,14 @@ impl Mdpeek {
     }
 
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index >= self.documents.len() {
+        let Some(document) = self.space.documents.get(index).cloned() else {
+            return;
+        };
+        if document.read(cx).is_dirty() {
+            self.confirm_close_document(document, window, cx);
             return;
         }
-        let document = self.documents.remove(index);
-        if let Some(path) = document.read(cx).path.clone() {
-            self.closed_paths.push(path);
-        }
-        if self.documents.is_empty() {
-            self.active = 0;
-        } else if index < self.active {
-            self.active -= 1;
-        } else {
-            self.active = self.active.min(self.documents.len() - 1);
-        }
-        self.sync_explorer_selection(cx);
-        self.persist(cx);
-        self.focus_active(window, cx);
-        self.clear_status(cx);
+        self.close_document_entity(document, window, cx);
     }
 
     fn zoom_active(&mut self, operation: ZoomOperation, cx: &mut Context<Self>) {
@@ -685,20 +821,27 @@ impl Mdpeek {
     }
 
     fn record_navigation(&mut self, path: PathBuf) {
-        if self.navigation_history.get(self.navigation_index) == Some(&path) {
+        if self
+            .space
+            .navigation_history
+            .get(self.space.navigation_index)
+            == Some(&path)
+        {
             return;
         }
-        self.navigation_history.truncate(self.navigation_index + 1);
-        self.navigation_history.push(path);
-        self.navigation_index = self.navigation_history.len() - 1;
+        self.space
+            .navigation_history
+            .truncate(self.space.navigation_index + 1);
+        self.space.navigation_history.push(path);
+        self.space.navigation_index = self.space.navigation_history.len() - 1;
     }
 
     fn navigate_history(&mut self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let next_index = if backward {
-            self.navigation_index.checked_sub(1)
+            self.space.navigation_index.checked_sub(1)
         } else {
-            (self.navigation_index + 1 < self.navigation_history.len())
-                .then_some(self.navigation_index + 1)
+            (self.space.navigation_index + 1 < self.space.navigation_history.len())
+                .then_some(self.space.navigation_index + 1)
         };
         let Some(next_index) = next_index else {
             self.set_status(
@@ -711,20 +854,20 @@ impl Mdpeek {
             );
             return;
         };
-        let Some(path) = self.navigation_history.get(next_index).cloned() else {
+        let Some(path) = self.space.navigation_history.get(next_index).cloned() else {
             return;
         };
-        self.navigation_index = next_index;
+        self.space.navigation_index = next_index;
         self.open_path_with_history(path, false, window, cx);
     }
 
     fn close_other_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut skipped = 0;
-        for index in (0..self.documents.len()).rev() {
-            if index == self.active {
+        for index in (0..self.space.documents.len()).rev() {
+            if index == self.space.active {
                 continue;
             }
-            if self.documents[index].read(cx).is_dirty() {
+            if self.space.documents[index].read(cx).is_dirty() {
                 skipped += 1;
                 continue;
             }
@@ -737,8 +880,8 @@ impl Mdpeek {
 
     fn close_tabs_to_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut skipped = 0;
-        for index in ((self.active + 1)..self.documents.len()).rev() {
-            if self.documents[index].read(cx).is_dirty() {
+        for index in ((self.space.active + 1)..self.space.documents.len()).rev() {
+            if self.space.documents[index].read(cx).is_dirty() {
                 skipped += 1;
                 continue;
             }
@@ -751,8 +894,8 @@ impl Mdpeek {
 
     fn close_all_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut skipped = 0;
-        for index in (0..self.documents.len()).rev() {
-            if self.documents[index].read(cx).is_dirty() {
+        for index in (0..self.space.documents.len()).rev() {
+            if self.space.documents[index].read(cx).is_dirty() {
                 skipped += 1;
                 continue;
             }
@@ -764,11 +907,147 @@ impl Mdpeek {
     }
 
     fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_tab(self.active, window, cx);
+        self.close_tab(self.space.active, window, cx);
+    }
+
+    fn close_document_entity(
+        &mut self,
+        document: Entity<DocumentView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self
+            .space
+            .documents
+            .iter()
+            .position(|entry| *entry == document)
+        else {
+            return;
+        };
+        self.space.documents.remove(index);
+        if let Some(path) = document.read(cx).path.clone() {
+            self.space.closed_paths.push(path);
+        }
+        if self.space.active > index {
+            self.space.active -= 1;
+        }
+        self.space.active = self
+            .space
+            .active
+            .min(self.space.documents.len().saturating_sub(1));
+        self.sync_explorer_selection(cx);
+        self.persist(cx);
+        self.focus_active(window, cx);
+        self.clear_status(cx);
+    }
+
+    fn confirm_close_document(
+        &mut self,
+        document: Entity<DocumentView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = document.read(cx).title().to_string();
+        let is_pdf = document.read(cx).kind == DocumentKind::Pdf;
+        let message = if is_pdf {
+            format!("Save an annotated copy of {title} before closing?")
+        } else {
+            format!("Save changes to {title} before closing?")
+        };
+        let owner = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let owner = owner.clone();
+            let message = message.clone();
+            let document = document.clone();
+            dialog
+                .title("Unsaved changes")
+                .w(px(440.))
+                .content(move |content, _, _cx| {
+                    let save_owner = owner.clone();
+                    let discard_owner = owner.clone();
+                    let save_document = document.clone();
+                    let discard_document = document.clone();
+                    content.child(
+                        v_flex()
+                            .w_full()
+                            .gap_3()
+                            .p_4()
+                            .child(div().text_sm().child(message.clone()))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("close-cancel")
+                                            .outline()
+                                            .label("Cancel")
+                                            .on_click(move |_, window, cx| {
+                                                window.close_dialog(cx);
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("close-discard")
+                                            .outline()
+                                            .label("Don't save")
+                                            .on_click(move |_, window, cx| {
+                                                window.close_dialog(cx);
+                                                _ = discard_owner.update(cx, |this, cx| {
+                                                    this.close_document_entity(
+                                                        discard_document.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("close-save")
+                                            .primary()
+                                            .label(if is_pdf { "Save copy" } else { "Save" })
+                                            .on_click(move |_, window, cx| {
+                                                window.close_dialog(cx);
+                                                _ = save_owner.update(cx, |this, cx| {
+                                                    this.save_and_close_document(
+                                                        save_document.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    ),
+                            ),
+                    )
+                })
+        });
+    }
+
+    fn save_and_close_document(
+        &mut self,
+        document: Entity<DocumentView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.save_pdf_copy(&document, true, window, cx) {
+            return;
+        }
+        let path = document.read(cx).path.clone();
+        let Some(path) = path else {
+            self.save_document_as(document, window, cx, true);
+            return;
+        };
+        match document.update(cx, |document, cx| document.save(path.clone(), cx)) {
+            Ok(()) => {
+                self.close_document_entity(document, window, cx);
+            }
+            Err(error) => {
+                self.set_status(format!("Could not save {}: {error}", path.display()), cx);
+            }
+        }
     }
 
     fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.closed_paths.pop() else {
+        let Some(path) = self.space.closed_paths.pop() else {
             self.set_status("No closed tab to reopen", cx);
             return;
         };
@@ -779,17 +1058,15 @@ impl Mdpeek {
         let Some(document) = self.active_document() else {
             return;
         };
-        if !document.read(cx).kind.is_text_editable() {
+        if self.save_pdf_copy(&document, false, window, cx)
+            || !document.read(cx).kind.is_text_editable()
+        {
             return;
         }
         let path = document.read(cx).path.clone();
         if let Some(path) = path {
-            let content = document.read(cx).value(cx);
-            match std::fs::write(&path, content) {
+            match document.update(cx, |document, cx| document.save(path.clone(), cx)) {
                 Ok(()) => {
-                    document.update(cx, |document, cx| {
-                        document.mark_saved(path.clone(), cx);
-                    });
                     self.set_status(format!("Saved {}", path.display()), cx);
                 }
                 Err(error) => {
@@ -802,10 +1079,21 @@ impl Mdpeek {
     }
 
     fn save_active_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(document) = self.active_document() else {
-            return;
-        };
-        if !document.read(cx).kind.is_text_editable() {
+        if let Some(document) = self.active_document() {
+            self.save_document_as(document, window, cx, false);
+        }
+    }
+
+    fn save_document_as(
+        &mut self,
+        document: Entity<DocumentView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        close_after: bool,
+    ) {
+        if self.save_pdf_copy(&document, close_after, window, cx)
+            || !document.read(cx).kind.is_text_editable()
+        {
             return;
         }
         let title = document.read(cx).title().to_string();
@@ -824,7 +1112,7 @@ impl Mdpeek {
             };
 
             _ = this.update_in(window, |this, window, cx| {
-                this.finish_save_as(document, path, window, cx);
+                this.finish_save_as(document, path, close_after, window, cx);
             });
         })
         .detach();
@@ -834,18 +1122,19 @@ impl Mdpeek {
         &mut self,
         document: Entity<DocumentView>,
         path: PathBuf,
-        _window: &mut Window,
+        close_after: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let path = std::path::absolute(&path).unwrap_or(path);
-        let content = document.read(cx).value(cx);
-        match std::fs::write(&path, content) {
+        match document.update(cx, |document, cx| document.save(path.clone(), cx)) {
             Ok(()) => {
-                document.update(cx, |document, cx| {
-                    document.mark_saved(path.clone(), cx);
-                });
                 self.record_navigation(path.clone());
                 self.remember_path(path.clone());
+                if close_after {
+                    self.close_document_entity(document, window, cx);
+                    return;
+                }
                 self.sync_explorer_selection(cx);
                 self.persist(cx);
                 self.set_status(format!("Saved {}", path.display()), cx);
@@ -871,6 +1160,10 @@ impl Mdpeek {
         let Some(document) = self.active_document() else {
             return;
         };
+        if document.read(cx).kind == DocumentKind::Pdf {
+            self.set_status("Use Save copy to export an annotated PDF", cx);
+            return;
+        }
         let (title, content) = document.read_with(cx, |document, cx| {
             (document.title().to_string(), document.value(cx))
         });
@@ -884,6 +1177,10 @@ impl Mdpeek {
         let Some(document) = self.active_document() else {
             return;
         };
+        if document.read(cx).kind == DocumentKind::Pdf {
+            self.set_status("Use Save copy to export an annotated PDF", cx);
+            return;
+        }
         let content = document.read_with(cx, |document, cx| document.value(cx));
         cx.write_to_clipboard(ClipboardItem::new_string(markdown_to_plain_text(&content)));
         self.set_status("Copied plain text", cx);
@@ -893,6 +1190,10 @@ impl Mdpeek {
         let Some(document) = self.active_document() else {
             return;
         };
+        if document.read(cx).kind == DocumentKind::Pdf {
+            self.set_status("Use Save copy to export an annotated PDF", cx);
+            return;
+        }
         let (title, content, base_href) = document.read_with(cx, |document, cx| {
             (
                 document.title().to_string(),
@@ -914,10 +1215,37 @@ impl Mdpeek {
         }
     }
 
+    fn save_pdf_copy(
+        &mut self,
+        document: &Entity<DocumentView>,
+        close_after: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(pdf) = document.read(cx).pdf() else {
+            return false;
+        };
+        let after = close_after.then(|| {
+            let owner = cx.weak_entity();
+            let document = document.clone();
+            Box::new(move |window: &mut Window, cx: &mut App| {
+                _ = owner.update(cx, |this, cx| {
+                    this.close_document_entity(document, window, cx)
+                });
+            }) as Box<dyn FnOnce(&mut Window, &mut App)>
+        });
+        pdf.update(cx, |pdf, cx| pdf.save_copy(window, cx, after));
+        true
+    }
+
     fn export_active_html(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(document) = self.active_document() else {
             return;
         };
+        if document.read(cx).kind == DocumentKind::Pdf {
+            self.set_status("Use Save copy to export an annotated PDF", cx);
+            return;
+        }
         let title = document.read(cx).title().to_string();
         let content = document.read(cx).value(cx);
         let start_dir = document
@@ -948,6 +1276,10 @@ impl Mdpeek {
         let Some(document) = self.active_document() else {
             return;
         };
+        if document.read(cx).kind == DocumentKind::Pdf {
+            self.set_status("Use Save copy to export an annotated PDF", cx);
+            return;
+        }
         let title = document.read(cx).title().to_string();
         let content = document.read(cx).value(cx);
         let start_dir = document
@@ -978,6 +1310,9 @@ impl Mdpeek {
         let Some(document) = self.active_document() else {
             return;
         };
+        if self.save_pdf_copy(&document, false, window, cx) {
+            return;
+        }
         let title = document.read(cx).title().to_string();
         let content = document.read(cx).value(cx);
         let start_dir = document
@@ -1006,6 +1341,7 @@ impl Mdpeek {
 
     fn record_tab_navigation(&mut self, index: usize, cx: &App) {
         if let Some(path) = self
+            .space
             .documents
             .get(index)
             .and_then(|document| document.read(cx).path.clone())
@@ -1015,8 +1351,8 @@ impl Mdpeek {
     }
 
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index < self.documents.len() {
-            self.active = index;
+        if index < self.space.documents.len() {
+            self.space.active = index;
             self.record_tab_navigation(index, cx);
             self.sync_explorer_selection(cx);
             self.focus_active(window, cx);
@@ -1026,9 +1362,9 @@ impl Mdpeek {
     }
 
     fn step_tab(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.documents.is_empty() {
-            let len = self.documents.len() as isize;
-            let index = ((self.active as isize + delta).rem_euclid(len)) as usize;
+        if !self.space.documents.is_empty() {
+            let len = self.space.documents.len() as isize;
+            let index = ((self.space.active as isize + delta).rem_euclid(len)) as usize;
             self.select_tab(index, window, cx);
         }
     }
@@ -1041,7 +1377,7 @@ impl Mdpeek {
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_visible = !self.sidebar_visible;
+        self.space.sidebar_visible = !self.space.sidebar_visible;
         self.persist(cx);
         cx.notify();
     }
@@ -1059,7 +1395,7 @@ impl Mdpeek {
 
     fn reload_externally_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.autosave_dirty_documents(cx);
-        for document in self.documents.clone() {
+        for document in self.space.documents.clone() {
             let (path, dirty, changed) = document.read_with(cx, |document, _| {
                 (
                     document.path.clone(),
@@ -1095,26 +1431,22 @@ impl Mdpeek {
         if !self.settings.autosave {
             return;
         }
-        for document in self.documents.clone() {
-            let Some((path, content)) = document.read_with(cx, |document, cx| {
+        for document in self.space.documents.clone() {
+            let Some(path) = document.read_with(cx, |document, _| {
                 (document.is_dirty()
                     && document.kind.is_text_editable()
                     && !document.externally_changed())
-                .then(|| (document.path.clone(), document.value(cx)))
-                .and_then(|(path, content)| path.map(|path| (path, content)))
+                .then(|| document.path.clone())
+                .flatten()
             }) else {
                 continue;
             };
-            match std::fs::write(&path, content) {
-                Ok(()) => {
-                    document.update(cx, |document, cx| document.mark_saved(path.clone(), cx));
-                }
-                Err(error) => {
-                    self.set_status(
-                        format!("Autosave failed for {}: {error}", path.display()),
-                        cx,
-                    );
-                }
+            if let Err(error) = document.update(cx, |document, cx| document.save(path.clone(), cx))
+            {
+                self.set_status(
+                    format!("Autosave failed for {}: {error}", path.display()),
+                    cx,
+                );
             }
         }
     }
@@ -1137,7 +1469,8 @@ impl Mdpeek {
             }
         }
         let settings = self.settings.clone();
-        for document in self.documents.clone() {
+        let documents = self.open_documents().cloned().collect::<Vec<_>>();
+        for document in documents {
             document.update(cx, |document, cx| {
                 document.apply_editor_settings(&settings, window, cx);
             });
@@ -1365,11 +1698,10 @@ impl Mdpeek {
             44 => self.close_all_tabs(window, cx),
             45 => self.close_active_tab(window, cx),
             46 => self.open_settings(window, cx),
-            47 => {
-                self.persist(cx);
-                cx.quit();
-            }
+            47 => self.quit_requested(window, cx),
             48 => self.copy_file_path(cx),
+            49 => self.toggle_terminal(window, cx),
+            50 => self.edit_space_name(true, window, cx),
             _ => {}
         }
     }
@@ -1907,7 +2239,7 @@ impl Mdpeek {
     }
 
     fn open_workspace_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.root_dir.is_none() {
+        if self.space.root_dir.is_none() {
             self.set_status("Open a folder before replacing in the workspace", cx);
             return;
         }
@@ -1993,7 +2325,7 @@ impl Mdpeek {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.root_dir.clone() else {
+        let Some(root) = self.space.root_dir.clone() else {
             self.set_status("Open a folder before replacing in the workspace", cx);
             return;
         };
@@ -2003,8 +2335,7 @@ impl Mdpeek {
         }
 
         let dirty_paths = self
-            .documents
-            .iter()
+            .open_documents()
             .filter_map(|document| {
                 document.read_with(cx, |document, _| {
                     document
@@ -2026,6 +2357,9 @@ impl Mdpeek {
         let mut errors = 0usize;
 
         for path in collect_files(&root, 1_000) {
+            if DocumentKind::from_path(&path) == DocumentKind::Pdf {
+                continue;
+            }
             if std::fs::symlink_metadata(&path)
                 .is_ok_and(|metadata| metadata.file_type().is_symlink())
             {
@@ -2066,7 +2400,7 @@ impl Mdpeek {
             }
         }
 
-        for document in self.documents.clone() {
+        for document in self.space.documents.clone() {
             let should_reload = document.read_with(cx, |document, _| {
                 !document.is_dirty() && document.externally_changed()
             });
@@ -2105,7 +2439,8 @@ impl Mdpeek {
                     .unwrap_or_else(|| PathBuf::from(".")),
             )
         });
-        let broken = crate::links::broken_links(&content, &document_dir, self.root_dir.as_deref());
+        let broken =
+            crate::links::broken_links(&content, &document_dir, self.space.root_dir.as_deref());
         if broken.is_empty() {
             self.set_status("All document links resolve", cx);
         } else {
@@ -2124,7 +2459,7 @@ impl Mdpeek {
     }
 
     fn open_daily_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.root_dir.clone() else {
+        let Some(root) = self.space.root_dir.clone() else {
             self.set_status("Open a folder before using daily notes", cx);
             return;
         };
@@ -2149,7 +2484,7 @@ impl Mdpeek {
     }
 
     fn open_workspace_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.root_dir.is_none() {
+        if self.space.root_dir.is_none() {
             self.set_status("Open a folder before searching the workspace", cx);
             return;
         }
@@ -2201,6 +2536,7 @@ impl Mdpeek {
                             .on_query(move |query, _, cx| {
                                 _ = query_owner.update(cx, |this, cx| {
                                     this.search_results = this
+                                        .space
                                         .root_dir
                                         .as_ref()
                                         .map(|root| search_files(root, query, 100))
@@ -2243,18 +2579,20 @@ impl Mdpeek {
         let recent = recent_files(self.recent_paths.iter().cloned());
         let recent_ids: HashSet<_> = recent.iter().map(|path| file_identity(path)).collect();
         let paths = self
+            .space
             .root_dir
             .as_ref()
             .map(|root| collect_files(root, 500))
             .unwrap_or_default();
         let open = self
+            .space
             .documents
             .iter()
             .filter_map(|document| document.read(cx).path.clone());
         let other: Vec<_> = unique_existing_files(paths.into_iter().chain(open))
             .filter(|path| !recent_ids.contains(&file_identity(path)))
             .collect();
-        let other_label = if self.root_dir.is_some() {
+        let other_label = if self.space.root_dir.is_some() {
             "Workspace and open files"
         } else {
             "Open files"
@@ -2372,13 +2710,16 @@ impl Mdpeek {
                     .min_w_0()
                     .overflow_hidden()
                     .child(img(LOGO.clone()).size_6().flex_none())
-                    .child(
-                        div()
-                            .text_base()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child("Mdpeek"),
-                    ),
+                    .when(width >= px(520.), |brand| {
+                        brand.child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child("Mdpeek"),
+                        )
+                    })
+                    .child(self.render_spaces(width, cx)),
             )
             .child(
                 Button::new("workspace-quick-open")
@@ -2416,16 +2757,16 @@ impl Mdpeek {
             .child(
                 h_flex()
                     .flex_1()
-                    .min_w(px(100.))
+                    .min_w(px(136.))
                     .justify_end()
                     .gap_1()
                     .child(
                         Button::new("workspace-explorer")
                             .ghost()
-                            .selected(self.sidebar_visible)
-                            .toggled(self.sidebar_visible)
+                            .selected(self.space.sidebar_visible)
+                            .toggled(self.space.sidebar_visible)
                             .icon(IconName::PanelLeft)
-                            .when(self.sidebar_visible, |button| {
+                            .when(self.space.sidebar_visible, |button| {
                                 button.bg(active_bg).text_color(active_fg)
                             })
                             .accessibility_label("Toggle explorer")
@@ -2445,9 +2786,21 @@ impl Mdpeek {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
                     )
                     .child(
+                        Button::new("workspace-terminal")
+                            .ghost()
+                            .selected(self.space.terminal.visible)
+                            .toggled(self.space.terminal.visible)
+                            .icon(IconName::SquareTerminal)
+                            .accessibility_label("Toggle terminal")
+                            .tooltip("Toggle terminal (Ctrl+Shift+Backtick)")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)),
+                            ),
+                    )
+                    .child(
                         Button::new("workspace-commands")
                             .ghost()
-                            .icon(IconName::SquareTerminal)
+                            .icon(IconName::Ellipsis)
                             .accessibility_label("Command palette")
                             .tooltip("Command palette (Ctrl+Alt+P)")
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -2466,11 +2819,11 @@ impl Mdpeek {
             .menu(true)
             .max_width(px(196.).min(width - px(48.)))
             .track_scroll(&self.tab_scroll)
-            .selected_index(self.active)
+            .selected_index(self.space.active)
             .on_click(cx.listener(|this, index: &usize, window, cx| {
                 this.select_tab(*index, window, cx);
             }))
-            .children(self.documents.iter().map(|document| {
+            .children(self.space.documents.iter().map(|document| {
                 let document = document.read(cx);
                 let title = document.title();
                 let dirty = document.is_dirty();
@@ -2517,7 +2870,7 @@ impl Mdpeek {
         if self.reading_mode {
             return width;
         }
-        let sidebar = if self.sidebar_visible {
+        let sidebar = if self.space.sidebar_visible {
             Self::sidebar_width(width)
         } else {
             px(0.)
@@ -2526,7 +2879,7 @@ impl Mdpeek {
     }
 
     fn render_sidebar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = self.root_dir.as_ref().map(|path| {
+        let title = self.space.root_dir.as_ref().map(|path| {
             path.file_name()
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy()
@@ -2607,7 +2960,7 @@ impl Mdpeek {
 
     fn render_file_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
-        let root = self.root_dir.clone().unwrap_or_default();
+        let root = self.space.root_dir.clone().unwrap_or_default();
         tree(
             &self.tree_state,
             move |index, entry, selected, _window, cx| {
@@ -2727,7 +3080,7 @@ impl Mdpeek {
         let Some(parent) = path.parent() else {
             return String::new();
         };
-        if let Some(root) = self.root_dir.as_deref()
+        if let Some(root) = self.space.root_dir.as_deref()
             && let Some(root_name) = root.file_name()
             && let Ok(relative) = parent.strip_prefix(root)
         {
@@ -3019,13 +3372,34 @@ impl Focusable for Mdpeek {
 impl Render for Mdpeek {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = window.viewport_size().width;
+        let height = window.viewport_size().height;
         let active_document = self.active_document();
+        let active_pdf = active_document
+            .as_ref()
+            .and_then(|document| document.read(cx).pdf());
+        if self.visible_pdf != active_pdf
+            && let Some(previous) = std::mem::replace(&mut self.visible_pdf, active_pdf)
+        {
+            let owner = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                if owner
+                    .upgrade()
+                    .is_some_and(|app| app.read(cx).visible_pdf.as_ref() != Some(&previous))
+                {
+                    previous.update(cx, |pdf, cx| pdf.suspend(window, cx));
+                }
+            });
+        }
         let inset = Self::workspace_inset(width);
         let workspace_width = self.workspace_width(width);
-        let tab_layout = (workspace_width, self.active, self.documents.len());
+        let tab_layout = (
+            workspace_width,
+            self.space.active,
+            self.space.documents.len(),
+        );
         if !self.reading_mode && self.tab_layout != Some(tab_layout) {
             self.tab_layout = Some(tab_layout);
-            self.tab_scroll.scroll_to_item(self.active);
+            self.tab_scroll.scroll_to_item(self.space.active);
         }
         v_flex()
             .id("mdpeek-root")
@@ -3190,6 +3564,9 @@ impl Render for Mdpeek {
             .on_action(cx.listener(|this, _: &ToggleReading, window, cx| {
                 this.toggle_reading(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| {
+                this.toggle_terminal(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &Save, window, cx| {
                 this.save_active(window, cx);
             }))
@@ -3247,9 +3624,8 @@ impl Render for Mdpeek {
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
                 this.step_tab(-1, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &Quit, _, cx| {
-                this.persist(cx);
-                cx.quit();
+            .on_action(cx.listener(|this, _: &Quit, window, cx| {
+                this.quit_requested(window, cx);
             }))
             .child(gpui_kit::base::TextSelectionLayer)
             .when(!self.reading_mode, |this| {
@@ -3260,7 +3636,7 @@ impl Render for Mdpeek {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .when(self.sidebar_visible && !self.reading_mode, |this| {
+                    .when(self.space.sidebar_visible && !self.reading_mode, |this| {
                         this.child(self.render_sidebar(width, cx))
                     })
                     .child(
@@ -3296,6 +3672,10 @@ impl Render for Mdpeek {
                                         None => surface
                                             .child(self.render_empty_state(workspace_width, cx)),
                                     }),
+                            )
+                            .when(
+                                !self.reading_mode && self.space.terminal.visible,
+                                |workspace| workspace.child(self.render_terminal(height, cx)),
                             ),
                     ),
             )
