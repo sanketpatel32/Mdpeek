@@ -3,7 +3,6 @@
 mod annotation;
 mod app;
 mod completion;
-mod csv;
 mod document;
 mod editor_format;
 mod editor_ops;
@@ -14,10 +13,12 @@ mod mermaid;
 mod pdf;
 mod pdf_view;
 mod settings;
+mod spreadsheet;
 mod table;
 mod terminal;
 mod terminal_panel;
 mod text_transform;
+mod updater;
 mod workspace;
 
 use app::{
@@ -43,6 +44,8 @@ fn main() {
                 KeyBinding::new("alt-left", NavigateBack, editor),
                 KeyBinding::new("alt-right", NavigateForward, editor),
                 KeyBinding::new("ctrl-=", ZoomIn, editor),
+                KeyBinding::new("ctrl-+", ZoomIn, editor),
+                KeyBinding::new("ctrl-shift-=", ZoomIn, editor),
                 KeyBinding::new("ctrl--", ZoomOut, editor),
                 KeyBinding::new("ctrl-0", ZoomReset, editor),
                 KeyBinding::new("ctrl-,", OpenSettings, editor),
