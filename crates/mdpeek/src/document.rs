@@ -8,13 +8,15 @@ use std::{
 };
 
 use gpui_kit::component::{
-    ActiveTheme as _, ElementExt as _, IconName, Selectable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, ElementExt as _, IconName, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     clipboard::Clipboard,
     h_flex,
     input::{Editor, EditorState, InputEvent, Position, TabSize},
+    menu::{DropdownMenu as _, PopupMenuItem},
     resizable::{h_resizable, resizable_panel, v_resizable},
     scroll::ScrollableElement,
+    table::{DataTable, TableState},
     text::{MarkdownExtensions, TextView, TextViewState, TextViewStyle},
     v_flex,
 };
@@ -29,14 +31,19 @@ use crate::{
     mermaid::MermaidPlugin,
     pdf_view::PdfView,
     settings::file_identity,
+    spreadsheet::{Sheet, Workbook},
 };
+
+const MAX_TEXT_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentKind {
     Markdown,
     PlainText,
     Code,
+    Json,
     Csv,
+    Xlsx,
     Image,
     Pdf,
     Unknown,
@@ -54,24 +61,29 @@ impl DocumentKind {
             "md" | "markdown" | "mdx" => Self::Markdown,
             "txt" | "log" => Self::PlainText,
             "csv" | "tsv" => Self::Csv,
+            "xlsx" => Self::Xlsx,
+            "json" => Self::Json,
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif" => Self::Image,
             "pdf" => Self::Pdf,
-            "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "json" | "css" | "scss" | "less"
-            | "html" | "htm" | "xml" | "vue" | "svelte" | "yml" | "yaml" | "toml" | "ini"
-            | "cfg" | "conf" | "env" | "sh" | "bash" | "py" | "rb" | "go" | "rs" | "java" | "c"
-            | "h" | "cpp" | "cs" | "php" | "swift" | "kt" | "scala" | "sql" | "graphql"
-            | "proto" | "lua" | "r" | "dart" | "diff" | "patch" => Self::Code,
+            "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "css" | "scss" | "less" | "html"
+            | "htm" | "xml" | "vue" | "svelte" | "yml" | "yaml" | "toml" | "ini" | "cfg"
+            | "conf" | "env" | "sh" | "bash" | "py" | "rb" | "go" | "rs" | "java" | "c" | "h"
+            | "cpp" | "cs" | "php" | "swift" | "kt" | "scala" | "sql" | "graphql" | "proto"
+            | "lua" | "r" | "dart" | "diff" | "patch" => Self::Code,
             _ => Self::Unknown,
         }
     }
 
     pub fn is_text_editable(self) -> bool {
-        !matches!(self, Self::Image | Self::Pdf)
+        !matches!(self, Self::Image | Self::Pdf | Self::Xlsx)
     }
 
     fn language(self, path: Option<&Path>) -> String {
         if self == Self::Markdown {
             return "markdown".to_string();
+        }
+        if self == Self::Json {
+            return "json".to_string();
         }
         if self == Self::PlainText || self == Self::Csv {
             return "text".to_string();
@@ -112,7 +124,7 @@ impl ViewMode {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Preview => "Preview",
             Self::Edit => "Edit",
@@ -167,8 +179,11 @@ pub struct DocumentView {
     saved_value: String,
     dirty: bool,
     pdf: Option<Entity<PdfView>>,
+    workbook: Option<Workbook>,
+    selected_sheet: usize,
+    sheet: Option<Result<Entity<TableState<Sheet>>, String>>,
     modified_at: Option<SystemTime>,
-    preview_zoom: f32,
+    zoom: f32,
     annotation_enabled: bool,
     annotation_color_index: usize,
     annotation_size: f32,
@@ -182,12 +197,15 @@ pub struct DocumentView {
 impl DocumentView {
     pub fn new(
         path: Option<PathBuf>,
-        content: impl Into<String>,
-        kind: DocumentKind,
+        source: DocumentSource,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let content = content.into();
+        let DocumentSource {
+            kind,
+            text: content,
+            workbook,
+        } = source;
         let language = kind.language(path.as_deref());
         let editor = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
@@ -200,7 +218,11 @@ impl DocumentView {
                     ..Default::default()
                 })
                 .searchable(true)
-                .placeholder("Write Markdown…")
+                .placeholder(if kind == DocumentKind::Markdown {
+                    "Write Markdown…"
+                } else {
+                    ""
+                })
                 .default_value(content.clone());
             if kind == DocumentKind::Markdown {
                 state.lsp_mut().completion_provider =
@@ -232,6 +254,17 @@ impl DocumentView {
             }));
         }
 
+        let (workbook, sheet) = match workbook {
+            Some((workbook, sheet)) => (Some(workbook), Some(Ok(sheet))),
+            None if kind == DocumentKind::Csv => (None, Some(csv_sheet(path.as_deref(), &content))),
+            None => (None, None),
+        };
+        let sheet = sheet.map(|sheet| {
+            sheet
+                .map(|sheet| cx.new(|cx| TableState::new(sheet, window, cx).col_movable(false)))
+                .map_err(|error| error.to_string())
+        });
+
         Self {
             path: path.clone(),
             kind,
@@ -239,18 +272,24 @@ impl DocumentView {
             preview,
             mode: match kind {
                 DocumentKind::Markdown => ViewMode::Split,
-                DocumentKind::Csv | DocumentKind::Image | DocumentKind::Pdf => ViewMode::Preview,
+                DocumentKind::Csv
+                | DocumentKind::Xlsx
+                | DocumentKind::Image
+                | DocumentKind::Pdf => ViewMode::Preview,
                 _ => ViewMode::Edit,
             },
             headings: OnceCell::new(),
             saved_value: content,
             dirty: false,
             pdf,
+            workbook,
+            selected_sheet: 0,
+            sheet,
             modified_at: path
                 .as_ref()
                 .and_then(|path| std::fs::metadata(path).ok())
                 .and_then(|metadata| metadata.modified().ok()),
-            preview_zoom: 1.0,
+            zoom: 1.0,
             annotation_enabled: false,
             annotation_color_index: 0,
             annotation_size: 4.0,
@@ -263,7 +302,16 @@ impl DocumentView {
     }
 
     pub fn untitled(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new(None, String::new(), DocumentKind::Markdown, window, cx)
+        Self::new(
+            None,
+            DocumentSource {
+                kind: DocumentKind::Markdown,
+                text: String::new(),
+                workbook: None,
+            },
+            window,
+            cx,
+        )
     }
 
     pub fn title(&self) -> SharedString {
@@ -292,9 +340,23 @@ impl DocumentView {
         self.set_mode(self.mode.next_for_edit_toggle(), cx);
     }
 
+    pub fn mode(&self) -> ViewMode {
+        self.mode
+    }
+
     pub fn editor_focus(&self, cx: &App) -> Option<FocusHandle> {
         if let Some(pdf) = &self.pdf {
             return Some(pdf.read(cx).focus());
+        }
+        if self.kind == DocumentKind::Xlsx
+            || (self.kind == DocumentKind::Csv && self.is_preview_only())
+        {
+            return self
+                .sheet
+                .as_ref()?
+                .as_ref()
+                .ok()
+                .map(|sheet| sheet.focus_handle(cx));
         }
         (self.kind.is_text_editable() && self.mode != ViewMode::Preview)
             .then(|| self.editor.focus_handle(cx))
@@ -310,18 +372,23 @@ impl DocumentView {
         self.modified_at.is_none_or(|known| modified != known)
     }
 
-    pub fn zoom_out(&mut self, cx: &mut Context<Self>) {
-        self.preview_zoom = (self.preview_zoom - 0.25).max(0.5);
-        cx.notify();
-    }
-
-    pub fn zoom_in(&mut self, cx: &mut Context<Self>) {
-        self.preview_zoom = (self.preview_zoom + 0.25).min(4.0);
-        cx.notify();
-    }
-
-    pub fn zoom_reset(&mut self, cx: &mut Context<Self>) {
-        self.preview_zoom = 1.0;
+    pub fn change_zoom(&mut self, delta: Option<f32>, cx: &mut Context<Self>) {
+        if let Some(pdf) = &self.pdf {
+            pdf.update(cx, |pdf, cx| pdf.change_zoom(delta, cx));
+            return;
+        }
+        let max = if matches!(self.kind, DocumentKind::Csv | DocumentKind::Xlsx) {
+            2.
+        } else {
+            4.
+        };
+        self.zoom = delta.map_or(1., |delta| (self.zoom + delta).clamp(0.5, max));
+        if let Some(Ok(sheet)) = &self.sheet {
+            sheet.update(cx, |sheet, cx| {
+                sheet.delegate_mut().zoom = self.zoom;
+                cx.notify();
+            });
+        }
         cx.notify();
     }
 
@@ -372,7 +439,9 @@ impl DocumentView {
     }
 
     pub fn reveal_offset(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mode == ViewMode::Preview {
+        if self.kind == DocumentKind::Csv && self.is_preview_only() {
+            self.toggle_csv_source(window, cx);
+        } else if self.mode == ViewMode::Preview {
             self.set_mode(ViewMode::Edit, cx);
         }
         self.editor.update(cx, |editor, cx| {
@@ -514,15 +583,63 @@ impl DocumentView {
     }
 
     pub fn show_preview(&mut self, cx: &mut Context<Self>) {
-        if self.kind != DocumentKind::Image {
-            self.mode = ViewMode::Preview;
+        self.set_mode(ViewMode::Preview, cx);
+    }
+
+    pub fn set_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        if self.kind == DocumentKind::Markdown && self.mode != mode {
+            self.mode = mode;
             cx.notify();
         }
     }
 
-    fn set_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
-        if self.kind.is_text_editable() && self.mode != mode {
-            self.mode = mode;
+    pub fn toggle_csv_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != DocumentKind::Csv {
+            return;
+        }
+        self.mode = self.mode.next_for_edit_toggle();
+        if self.mode == ViewMode::Preview {
+            let sheet = csv_sheet(self.path.as_deref(), &self.value(cx));
+            self.set_sheet(sheet, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn format_json(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        anyhow::ensure!(self.kind == DocumentKind::Json, "Open a JSON file first");
+        let source = self.value(cx);
+        let formatted = pretty_json(&source)?;
+        if formatted != source {
+            self.replace_range(0..source.len(), formatted, window, cx);
+        }
+        Ok(())
+    }
+
+    fn set_sheet(&mut self, sheet: Result<Sheet>, window: &mut Window, cx: &mut Context<Self>) {
+        self.sheet = Some(
+            sheet
+                .map(|mut sheet| {
+                    sheet.zoom = self.zoom;
+                    cx.new(|cx| TableState::new(sheet, window, cx).col_movable(false))
+                })
+                .map_err(|error| error.to_string()),
+        );
+    }
+
+    fn select_sheet(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(workbook) = &mut self.workbook
+            && let Some(index) = workbook
+                .names
+                .iter()
+                .position(|candidate| candidate == name)
+            && self.selected_sheet != index
+        {
+            let sheet = workbook.sheet(index);
+            self.selected_sheet = index;
+            self.set_sheet(sheet, window, cx);
+            if let Some(focus) = self.editor_focus(cx) {
+                window.defer(cx, move |window, cx| focus.focus(window, cx));
+            }
             cx.notify();
         }
     }
@@ -530,10 +647,7 @@ impl DocumentView {
     pub fn save(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Result<()> {
         anyhow::ensure!(self.kind.is_text_editable(), "this document uses Save copy");
         let kind = DocumentKind::from_path(&path);
-        anyhow::ensure!(
-            kind != DocumentKind::Pdf,
-            "use Export PDF to create a PDF from text"
-        );
+        anyhow::ensure!(kind.is_text_editable(), "choose a text file extension");
         if self.path.as_ref().is_some_and(|original| {
             original == &path
                 || file_identity(original) == file_identity(&path)
@@ -545,6 +659,9 @@ impl DocumentView {
         std::fs::write(&path, &value)?;
         if kind != self.kind {
             self.kind = kind;
+            if kind != DocumentKind::Markdown {
+                self.mode = ViewMode::Edit;
+            }
             self.refresh_preview(&value, cx);
         }
         self.saved_value = value;
@@ -568,11 +685,42 @@ impl DocumentView {
                 .ok();
             return Ok(());
         }
-        let content = std::fs::read_to_string(&path)?;
+        if self.kind == DocumentKind::Xlsx {
+            let was_focused = self
+                .editor_focus(cx)
+                .is_some_and(|focus| focus.is_focused(window));
+            let mut workbook = Workbook::open(&path)?;
+            let index = self
+                .workbook
+                .as_ref()
+                .and_then(|old| old.names.get(self.selected_sheet))
+                .and_then(|name| workbook.names.iter().position(|current| current == name))
+                .unwrap_or(0);
+            let sheet = workbook.sheet(index)?;
+            self.workbook = Some(workbook);
+            self.selected_sheet = index;
+            self.set_sheet(Ok(sheet), window, cx);
+            if was_focused && let Some(focus) = self.editor_focus(cx) {
+                window.defer(cx, move |window, cx| focus.focus(window, cx));
+            }
+            self.modified_at = std::fs::metadata(&path)
+                .and_then(|metadata| metadata.modified())
+                .ok();
+            cx.notify();
+            return Ok(());
+        }
+        let content = if self.kind.is_text_editable() {
+            read_text(&path)?
+        } else {
+            String::new()
+        };
         self.editor.update(cx, |editor, cx| {
             editor.set_value(content.clone(), window, cx);
         });
         self.refresh_preview(&content, cx);
+        if self.kind == DocumentKind::Csv && self.is_preview_only() {
+            self.set_sheet(csv_sheet(Some(&path), &content), window, cx);
+        }
         self.modified_at = std::fs::metadata(&path)
             .ok()
             .and_then(|metadata| metadata.modified().ok());
@@ -892,124 +1040,128 @@ impl DocumentView {
             )
     }
 
-    fn render_toolbar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let compact = width < px(320.);
-        let button_padding = if compact { px(3.) } else { px(8.) };
-        let zoom_button_size = if compact { px(24.) } else { px(28.) };
-        let mode_buttons = [ViewMode::Edit, ViewMode::Split, ViewMode::Preview]
-            .into_iter()
-            .map(|mode| {
-                Button::new(mode.label())
-                    .ghost()
-                    .xsmall()
-                    .h_7()
-                    .px(button_padding)
-                    .selected(self.mode == mode)
-                    .toggled(self.mode == mode)
-                    .when(self.mode == mode, |button| {
-                        button
-                            .bg(theme.list_active)
-                            .text_color(theme.tab_active_foreground)
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .label(mode.label())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.set_mode(mode, cx);
-                        if let Some(focus) = this.editor_focus(cx) {
-                            window.defer(cx, move |window, cx| focus.focus(window, cx));
-                        }
-                    }))
-            });
-        v_flex()
+    fn render_zoom(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let zoom_button = |id, label, tooltip, delta, cx: &mut Context<Self>| {
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .label(label)
+                .tooltip(tooltip)
+                .accessibility_label(tooltip)
+                .on_click(cx.listener(move |this, _, _, cx| this.change_zoom(delta, cx)))
+        };
+        h_flex()
+            .flex_none()
+            .child(zoom_button(
+                "zoom-out",
+                SharedString::from("−"),
+                "Zoom out (Ctrl+−)",
+                Some(-0.25),
+                cx,
+            ))
+            .when(!compact, |bar| {
+                bar.child(zoom_button(
+                    "zoom-reset",
+                    SharedString::from(format!("{:.0}%", self.zoom * 100.)),
+                    "Reset zoom (Ctrl+0)",
+                    None,
+                    cx,
+                ))
+            })
+            .child(zoom_button(
+                "zoom-in",
+                SharedString::from("+"),
+                "Zoom in (Ctrl++)",
+                Some(0.25),
+                cx,
+            ))
+    }
+
+    fn render_file_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
             .w_full()
             .flex_none()
+            .px_2()
+            .py_0p5()
             .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.title_bar)
-            .child(
-                h_flex()
-                    .w_full()
-                    .flex_none()
-                    .min_h(px(46.))
-                    .px(if compact { px(4.) } else { px(12.) })
-                    .py_1()
-                    .gap_1p5()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .when(self.kind.is_text_editable(), |toolbar| {
-                        toolbar.child(
-                            h_flex()
-                                .flex_none()
-                                .gap_0p5()
-                                .p_0p5()
-                                .rounded(theme.radius + px(2.))
-                                .bg(theme.muted)
-                                .children(mode_buttons),
+            .border_color(cx.theme().border)
+            .when(self.kind == DocumentKind::Json, |bar| {
+                bar.child(
+                    Button::new("format-json")
+                        .ghost()
+                        .xsmall()
+                        .label("Format JSON")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let result = this.format_json(window, cx);
+                            if let Some(owner) = this.owner.clone() {
+                                let message = result
+                                    .map(|()| "JSON formatted".to_string())
+                                    .unwrap_or_else(|error| {
+                                        format!("Could not format JSON: {error}")
+                                    });
+                                window.defer(cx, move |window, cx| {
+                                    _ = owner.update(cx, |app, cx| {
+                                        app.set_status(message, cx);
+                                        app.focus_active(window, cx);
+                                    });
+                                });
+                            }
+                        })),
+                )
+            })
+            .when(self.kind == DocumentKind::Csv, |bar| {
+                let label = if self.is_preview_only() {
+                    "Edit source"
+                } else {
+                    "Show table"
+                };
+                bar.child(
+                    Button::new("csv-source")
+                        .ghost()
+                        .xsmall()
+                        .label(label)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_csv_source(window, cx);
+                            if let Some(focus) = this.editor_focus(cx) {
+                                window.defer(cx, move |window, cx| focus.focus(window, cx));
+                            }
+                        })),
+                )
+            })
+            .when_some(self.workbook.as_ref(), |bar, workbook| {
+                let names = workbook.names.clone();
+                let selected = self.selected_sheet;
+                let owner = cx.weak_entity();
+                bar.child(
+                    Button::new("worksheet")
+                        .ghost()
+                        .xsmall()
+                        .child(
+                            div()
+                                .max_w(px(150.))
+                                .truncate()
+                                .child(names[selected].clone()),
                         )
-                    })
-                    .child(
-                        h_flex()
-                            .ml_auto()
-                            .flex_none()
-                            .gap_0p5()
-                            .child(
-                                Button::new("zoom-out")
-                                    .ghost()
-                                    .xsmall()
-                                    .size(zoom_button_size)
-                                    .label("−")
-                                    .accessibility_label("Zoom out")
-                                    .tooltip("Zoom out")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.preview_zoom = (this.preview_zoom - 0.25).max(0.5);
-                                        cx.notify();
-                                    })),
-                            )
-                            .when(!compact, |this| {
-                                this.child(
-                                    Button::new("zoom-reset")
-                                        .ghost()
-                                        .xsmall()
-                                        .h_7()
-                                        .label(format!("{:.0}%", self.preview_zoom * 100.0))
-                                        .accessibility_label("Reset zoom to 100%")
-                                        .tooltip("Reset zoom to 100%")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.preview_zoom = 1.0;
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            .child(
-                                Button::new("zoom-in")
-                                    .ghost()
-                                    .xsmall()
-                                    .size(zoom_button_size)
-                                    .label("+")
-                                    .accessibility_label("Zoom in")
-                                    .tooltip("Zoom in")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.preview_zoom = (this.preview_zoom + 0.25).min(4.0);
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
-            .when(
-                (self.kind == DocumentKind::Markdown && self.mode != ViewMode::Preview)
-                    || (self.kind == DocumentKind::Image && !self.is_svg_image()),
-                |toolbar| {
-                    toolbar.child(
-                        div()
-                            .w_full()
-                            .px(if compact { px(4.) } else { px(12.) })
-                            .pb_1()
-                            .child(self.render_document_tools(width < px(560.), cx)),
-                    )
-                },
-            )
+                        .accessibility_label(format!("Worksheet: {}", names[selected]))
+                        .dropdown_menu(move |mut menu, _, _| {
+                            menu = menu.scrollable(true);
+                            for (index, name) in names.iter().enumerate() {
+                                let owner = owner.clone();
+                                let name = name.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(name.clone())
+                                        .checked(index == selected)
+                                        .on_click(move |_, window, cx| {
+                                            _ = owner.update(cx, |this, cx| {
+                                                this.select_sheet(&name, window, cx)
+                                            });
+                                        }),
+                                );
+                            }
+                            menu
+                        }),
+                )
+            })
     }
 
     fn render_editor(&self, cx: &App) -> impl IntoElement {
@@ -1017,7 +1169,7 @@ impl DocumentView {
         div().size_full().bg(background).pt_3().px_1().child(
             Editor::new(&self.editor)
                 .h(relative(1.))
-                .text_size(px(14.))
+                .text_size(px(14. * self.zoom))
                 .line_height(relative(1.55))
                 .p_0()
                 .border_0()
@@ -1034,7 +1186,7 @@ impl DocumentView {
             .font_weight(FontWeight::SEMIBOLD);
         let cells = StyleRefinement::default().font_family(cx.theme().font_family.clone());
         let markdown = self.kind == DocumentKind::Markdown;
-        let reading_size = px(17.5 * self.preview_zoom);
+        let reading_size = px(17.5 * self.zoom);
         let mut style = TextViewStyle::default()
             .table(table)
             .table_head(header)
@@ -1175,7 +1327,7 @@ impl DocumentView {
                                 .tooltip("Copy as TSV"),
                         )
                 })
-                .text_size(rems(self.preview_zoom))
+                .text_size(rems(self.zoom))
                 .when(markdown, |view| {
                     view.font_family(reading_font(cx))
                         .text_size(reading_size)
@@ -1195,7 +1347,7 @@ impl DocumentView {
         let current_stroke = self.current_annotation.clone();
         let image_bounds = self.annotation_bounds;
         let state_entity = cx.entity();
-        let zoom = self.preview_zoom;
+        let zoom = self.zoom;
         div()
             .id("image-annotation-surface")
             .relative()
@@ -1273,6 +1425,26 @@ impl DocumentView {
             };
         }
 
+        if self.kind == DocumentKind::Xlsx
+            || (self.kind == DocumentKind::Csv && self.is_preview_only())
+        {
+            return match &self.sheet {
+                Some(Ok(sheet)) => DataTable::new(sheet)
+                    .with_size(px((30. * self.zoom).max(21.)))
+                    .bordered(true)
+                    .stripe(true)
+                    .accessibility_label("Spreadsheet")
+                    .into_any_element(),
+                Some(Err(error)) => div()
+                    .p_3()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone())
+                    .into_any_element(),
+                None => div().into_any_element(),
+            };
+        }
+
         match self.mode {
             ViewMode::Edit => self.render_editor(cx).into_any_element(),
             ViewMode::Preview => self.render_preview(compact, cx).into_any_element(),
@@ -1310,8 +1482,8 @@ impl DocumentView {
             .flex_none()
             .w_full()
             .h(if compact { px(28.) } else { px(32.) })
-            .gap_3()
-            .px_3()
+            .gap(if compact { px(4.) } else { px(12.) })
+            .px(if compact { px(6.) } else { px(12.) })
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .bg(cx.theme().title_bar)
@@ -1352,13 +1524,17 @@ impl DocumentView {
                     value.chars().count()
                 )))
             })
-            .when(self.kind == DocumentKind::Markdown && words > 0, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .child(format!("{} min read", words.div_ceil(225))),
-                )
-            })
+            .when(
+                !compact && self.kind == DocumentKind::Markdown && words > 0,
+                |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .child(format!("{} min read", words.div_ceil(225))),
+                    )
+                },
+            )
+            .child(self.render_zoom(compact, cx))
     }
 }
 
@@ -1375,11 +1551,30 @@ impl Render for DocumentView {
             .map(|owner| owner.read(cx).workspace_width(viewport_width))
             .unwrap_or(viewport_width);
         let compact = workspace_width < px(560.);
+        let show_tools = (self.kind == DocumentKind::Markdown && !self.is_preview_only())
+            || (self.kind == DocumentKind::Image && !self.is_svg_image());
         v_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(self.render_toolbar(workspace_width, cx))
+            .when(show_tools, |surface| {
+                surface.child(
+                    div()
+                        .w_full()
+                        .flex_none()
+                        .px_2()
+                        .py_0p5()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(self.render_document_tools(compact, cx)),
+                )
+            })
+            .when(
+                self.kind == DocumentKind::Json
+                    || self.kind == DocumentKind::Csv
+                    || self.workbook.is_some(),
+                |surface| surface.child(self.render_file_actions(cx)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -1508,12 +1703,95 @@ fn alert_surface(cx: &App, color: Hsla) -> Div {
 
 fn renderable_source(kind: DocumentKind, source: &str) -> String {
     if kind == DocumentKind::Markdown {
-        return expand_wiki_links(source);
+        expand_wiki_links(source)
+    } else {
+        String::new()
     }
-    if kind != DocumentKind::Csv {
-        return source.to_string();
+}
+
+fn csv_sheet(path: Option<&Path>, source: &str) -> Result<Sheet> {
+    let delimiter = if path
+        .and_then(Path::extension)
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("tsv"))
+    {
+        b'\t'
+    } else {
+        b','
+    };
+    Sheet::delimited(source, delimiter)
+}
+
+fn pretty_json(source: &str) -> Result<String> {
+    anyhow::ensure!(
+        source.len() <= MAX_TEXT_BYTES as usize,
+        "JSON is too large to format"
+    );
+    let text = source.strip_prefix('\u{feff}').unwrap_or(source);
+    serde_json::from_str::<serde::de::IgnoredAny>(text)?;
+
+    // Change whitespace only, keeping duplicate keys and exact number and string spellings.
+    let mut result = String::with_capacity(source.len());
+    if source.len() != text.len() {
+        result.push('\u{feff}');
     }
-    crate::csv::to_markdown_table(source)
+    let mut chars = text.chars().peekable();
+    let mut depth = 0;
+    let mut previous = ' ';
+    let mut quoted = false;
+    let mut escaped = false;
+    while let Some(ch) = chars.next() {
+        if quoted {
+            result.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                quoted = false;
+            }
+            continue;
+        }
+        if ch.is_ascii_whitespace() {
+            continue;
+        }
+        if matches!(ch, '}' | ']') {
+            depth -= 1;
+            if !matches!(previous, '{' | '[') {
+                result.push('\n');
+                result.extend(std::iter::repeat_n(' ', depth * 2));
+            }
+        }
+        result.push(ch);
+        match ch {
+            '"' => quoted = true,
+            ':' => result.push(' '),
+            '{' | '[' | ',' => {
+                if ch != ',' {
+                    depth += 1;
+                    anyhow::ensure!(depth <= 128, "JSON is nested too deeply");
+                }
+                while chars.peek().is_some_and(char::is_ascii_whitespace) {
+                    chars.next();
+                }
+                if ch == ',' || !matches!(chars.peek(), Some('}' | ']')) {
+                    result.push('\n');
+                    result.extend(std::iter::repeat_n(' ', depth * 2));
+                }
+            }
+            _ => {}
+        }
+        previous = ch;
+        anyhow::ensure!(
+            result.len() < MAX_TEXT_BYTES as usize,
+            "formatted JSON is too large"
+        );
+    }
+    anyhow::ensure!(
+        result.len() < MAX_TEXT_BYTES as usize,
+        "formatted JSON is too large"
+    );
+    result.push('\n');
+    Ok(result)
 }
 
 fn expand_wiki_links(source: &str) -> String {
@@ -1573,26 +1851,58 @@ fn check_disk_version(path: &Path, saved: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn read_document(path: &Path) -> Result<(String, DocumentKind)> {
-    const MAX_TEXT_BYTES: u64 = 32 * 1024 * 1024;
+pub struct DocumentSource {
+    kind: DocumentKind,
+    text: String,
+    workbook: Option<(Workbook, Sheet)>,
+}
+
+fn read_text(path: &Path) -> Result<String> {
+    let size = std::fs::metadata(path)?.len();
+    anyhow::ensure!(
+        size <= MAX_TEXT_BYTES,
+        "file is too large to edit ({size} bytes, limit is {MAX_TEXT_BYTES})"
+    );
+    let mut text = String::new();
+    std::fs::File::open(path)?
+        .take(MAX_TEXT_BYTES + 1)
+        .read_to_string(&mut text)?;
+    anyhow::ensure!(
+        text.len() as u64 <= MAX_TEXT_BYTES,
+        "file is too large to edit"
+    );
+    Ok(text)
+}
+
+pub fn read_document(path: &Path) -> Result<DocumentSource> {
     let kind = DocumentKind::from_path(path);
-    let content = if !kind.is_text_editable() {
-        String::new()
-    } else {
-        let size = std::fs::metadata(path)
-            .map(|metadata| metadata.len())
-            .unwrap_or(0);
-        if size > MAX_TEXT_BYTES {
-            anyhow::bail!("file is too large to edit ({size} bytes, limit is {MAX_TEXT_BYTES})");
-        }
-        std::fs::read_to_string(path)?
+    let mut source = DocumentSource {
+        kind,
+        text: String::new(),
+        workbook: None,
     };
-    Ok((content, kind))
+    if kind == DocumentKind::Xlsx {
+        let mut workbook = Workbook::open(path)?;
+        let sheet = workbook.sheet(0)?;
+        source.workbook = Some((workbook, sheet));
+    } else if kind.is_text_editable() {
+        source.text = read_text(path)?;
+    }
+    Ok(source)
 }
 
 #[cfg(test)]
 mod tests {
     use super::percent_decode;
+
+    #[test]
+    fn json_formatting_changes_only_whitespace() {
+        let source = r#"{"b":9007199254740993,"b":1e+99,"a":["x\"y",{},[]]}"#;
+        let expected = "{\n  \"b\": 9007199254740993,\n  \"b\": 1e+99,\n  \"a\": [\n    \"x\\\"y\",\n    {},\n    []\n  ]\n}\n";
+        assert_eq!(super::pretty_json(source).unwrap(), expected);
+        assert_eq!(super::pretty_json(expected).unwrap(), expected);
+        assert!(super::pretty_json("{\"a\":,}").is_err());
+    }
 
     #[test]
     fn percent_decode_does_not_slice_through_utf8() {

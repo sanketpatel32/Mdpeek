@@ -162,12 +162,20 @@ Function EnsureMdpeekWritable
     Return
   ${EndIf}
 
+  StrCpy $1 60
   mdpeek_check_lock:
     ClearErrors
     FileOpen $0 "$INSTDIR\${MAINBINARYNAME}" a
     ${If} ${Errors}
+      ${If} $UpdateMode = 1
+      ${AndIf} $1 > 0
+        IntOp $1 $1 - 1
+        Sleep 250
+        Goto mdpeek_check_lock
+      ${EndIf}
       ${If} $PassiveMode = 1
       ${OrIf} $SilentMode = 1
+        SetErrorLevel 1
         Abort
       ${EndIf}
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "mdpeek is currently running. Close it, then choose Retry." IDRETRY mdpeek_check_lock

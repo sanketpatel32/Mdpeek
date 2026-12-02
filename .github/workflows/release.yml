@@ -139,28 +139,71 @@ jobs:
           mkdir -p artifacts
           tar -C "target/${{ env.TARGET }}/release" -czf "artifacts/mdpeek-${{ steps.ver.outputs.version }}-${{ env.ASSET_OS }}.tar.gz" mdpeek
 
-      - name: Extract release notes
+      - name: Upload packages
         if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mdpeek-${{ env.ASSET_OS }}
+          path: artifacts/*
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Upload macOS package to the existing release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: gh release upload "$RELEASE_TAG" artifacts/*
+
+  publish:
+    if: github.event_name == 'push'
+    needs: package
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mdpeek-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Extract release notes
         shell: bash
         run: |
-          VERSION='${{ steps.ver.outputs.version }}'
+          VERSION="${RELEASE_TAG#v}"
           awk -v tag="$VERSION" 'index($0, "## [" tag "]") == 1 { f = 1; next } f && /^## \[/ { exit } f' \
             CHANGELOG.md > release-notes.md
           if [ ! -s release-notes.md ]; then
             echo "mdpeek v$VERSION. See CHANGELOG.md for details." > release-notes.md
           fi
 
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish complete release
         shell: bash
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            gh release upload "$RELEASE_TAG" artifacts/*
+          VERSION="${RELEASE_TAG#v}"
+          installer="mdpeek-$VERSION-setup.exe"
+          packages=("$installer" "mdpeek-$VERSION-windows-x64.zip"
+            "mdpeek-$VERSION-linux-x64.tar.gz" "mdpeek-$VERSION-macos-x64.tar.gz")
+          for asset in "${packages[@]}" latest.json; do
+            test -s "artifacts/$asset"
+          done
+          if draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ "$draft" == false ]]; then
+              assets=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
+              for asset in "${packages[@]}" latest.json; do
+                grep -Fx "$asset" <<< "$assets"
+              done
+              exit 0
+            fi
           else
-            gh release view "$RELEASE_TAG" >/dev/null 2>&1 || \
-              gh release create "$RELEASE_TAG" artifacts/* \
-                --title "mdpeek $RELEASE_TAG" \
-                --notes-file release-notes.md
-            gh release upload "$RELEASE_TAG" artifacts/* --clobber
+            gh release create "$RELEASE_TAG" --draft --verify-tag \
+              --title "mdpeek $RELEASE_TAG" --notes-file release-notes.md
           fi
+          for asset in "${packages[@]}"; do
+            gh release upload "$RELEASE_TAG" "artifacts/$asset" --clobber
+          done
+          gh release upload "$RELEASE_TAG" artifacts/latest.json --clobber
+          gh release edit "$RELEASE_TAG" --draft=false --latest

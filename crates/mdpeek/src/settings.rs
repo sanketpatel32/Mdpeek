@@ -71,6 +71,8 @@ pub struct AppSettings {
     pub editor_word_wrap: bool,
     #[serde(default)]
     pub autosave: bool,
+    #[serde(default)]
+    pub auto_update: bool,
 }
 
 impl Default for AppSettings {
@@ -79,6 +81,7 @@ impl Default for AppSettings {
             editor_line_numbers: true,
             editor_word_wrap: true,
             autosave: false,
+            auto_update: false,
         }
     }
 }

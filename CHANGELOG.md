@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.5.0] - 2026-12-03
+
+### Added
+
+- Format JSON in the editor with one click. Formatting preserves key order, duplicate keys, and number spellings.
+- Browse CSV/TSV files as tables and switch between worksheets in XLSX workbooks.
+- Check for signed Windows updates in Settings, with an option to download updates automatically on startup and install them when ready.
+
+### Changed
+
+- Combined the workspace controls and document tabs into one compact header.
+- Right-click a tab to close it or switch between Edit, Split, and Preview on Markdown documents.
+- Ctrl+Plus and Ctrl+Minus zoom the active document, including the editor, spreadsheets, and PDFs. Ctrl+0 resets zoom.
+
 ## [3.4.1] - 2026-12-02
 
 ### Added

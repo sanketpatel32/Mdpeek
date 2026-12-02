@@ -198,6 +198,10 @@ impl PdfView {
         }
     }
 
+    pub fn change_zoom(&mut self, delta: Option<f32>, cx: &mut Context<Self>) {
+        self.set_zoom(delta.map_or(1., |delta| self.zoom + delta), cx);
+    }
+
     fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         self.zoom = zoom.clamp(0.75, 2.5);
         cx.notify();
