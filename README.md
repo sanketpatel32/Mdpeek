@@ -13,14 +13,14 @@ Mdpeek is being rebuilt as a pure Rust desktop application using GPUI. The forme
 
 </div>
 
-## What’s new in v3.2.0
+## What’s new in v3.3.0
 
-- A refreshed light and dark workspace with a compact header, clearer tabs, a file explorer and outline, and a welcome screen.
-- Direct **Edit**, **Split**, and **Preview** controls. Split stacks vertically in narrow windows.
-- Recent files appear on the welcome screen and in **Quick Open** across restarts.
-- Use **Copy file path** from the command palette. Markdown reading time appears in the document status bar.
+- A refreshed light and dark workspace with clearer tabs, Quick Open, and a responsive split view.
+- Native Mermaid flowcharts, a Markdown formatting toolbar, and expanded table editing.
+- Image annotation with PNG export and persistent editor settings.
+- The Windows executable displays the Mdpeek icon on the taskbar.
 
-[Download v3.2.0 for Windows, Linux, or macOS](https://github.com/sanketpatel32/Mdpeek/releases/tag/v3.2.0).
+[Download v3.3.0 for Windows, Linux, or macOS](https://github.com/sanketpatel32/Mdpeek/releases/tag/v3.3.0).
 
 ## Current native feature set
 
