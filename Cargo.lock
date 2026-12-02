@@ -4056,6 +4056,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "csv",
+ "embed-resource",
  "gpui-kit",
  "image",
  "kamadak-exif",

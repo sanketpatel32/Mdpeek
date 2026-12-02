@@ -683,213 +683,233 @@ impl DocumentView {
         self.reveal_heading(heading.start..heading.end, window, cx);
     }
 
-    fn render_toolbar(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_document_tools(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
-            .w_full()
-            .flex_none()
-            .min_h(px(36.))
-            .px_2()
-            .gap_2()
+            .gap_1()
             .items_center()
-            .justify_between()
             .flex_wrap()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().title_bar)
-            .child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .flex_wrap()
-                    .when(
-                        self.kind == DocumentKind::Markdown && self.mode != ViewMode::Preview,
-                        |this| {
-                            this.child(Self::format_button(
-                                "fmt-bold",
-                                "B",
-                                "Bold",
-                                FormatOperation::Bold,
-                                cx,
-                            ))
-                            .child(Self::format_button(
-                                "fmt-italic",
-                                "I",
-                                "Italic",
-                                FormatOperation::Italic,
-                                cx,
-                            ))
-                            .child(Self::format_button(
-                                "fmt-strike",
-                                "S",
-                                "Strikethrough",
-                                FormatOperation::Strikethrough,
-                                cx,
-                            ))
-                            .child(Self::format_button(
-                                "fmt-code",
-                                "<>",
-                                "Inline code",
-                                FormatOperation::InlineCode,
-                                cx,
-                            ))
-                            .child(Self::format_button(
-                                "fmt-link",
-                                "Link",
-                                "Insert link",
-                                FormatOperation::Link,
-                                cx,
-                            ))
-                            .child(Self::format_button(
-                                "fmt-ul",
-                                "• List",
-                                "Bulleted list",
-                                FormatOperation::BulletList,
-                                cx,
-                            ))
-                            .child(Self::format_button(
-                                "fmt-table",
-                                "Table",
-                                "Insert table",
-                                FormatOperation::Table,
-                                cx,
-                            ))
-                            .when(!compact, |this| {
-                                this.child(Self::format_button(
-                                    "fmt-ol",
-                                    "1. List",
-                                    "Numbered list",
-                                    FormatOperation::OrderedList,
-                                    cx,
-                                ))
-                                .child(Self::format_button(
-                                    "fmt-task",
-                                    "Task",
-                                    "Task list",
-                                    FormatOperation::TaskList,
-                                    cx,
-                                ))
-                                .child(Self::format_button(
-                                    "fmt-quote",
-                                    "Quote",
-                                    "Blockquote",
-                                    FormatOperation::Quote,
-                                    cx,
-                                ))
-                                .child(Self::format_button(
-                                    "fmt-fence",
-                                    "{ }",
-                                    "Code block",
-                                    FormatOperation::CodeBlock,
-                                    cx,
-                                ))
-                                .child(Self::format_button(
-                                    "fmt-hr",
-                                    "HR",
-                                    "Horizontal rule",
-                                    FormatOperation::HorizontalRule,
-                                    cx,
-                                ))
+            .when(
+                self.kind == DocumentKind::Markdown && self.mode != ViewMode::Preview,
+                |this| {
+                    this.child(Self::format_button(
+                        "fmt-bold",
+                        "B",
+                        "Bold",
+                        FormatOperation::Bold,
+                        cx,
+                    ))
+                    .child(Self::format_button(
+                        "fmt-italic",
+                        "I",
+                        "Italic",
+                        FormatOperation::Italic,
+                        cx,
+                    ))
+                    .child(Self::format_button(
+                        "fmt-strike",
+                        "S",
+                        "Strikethrough",
+                        FormatOperation::Strikethrough,
+                        cx,
+                    ))
+                    .child(Self::format_button(
+                        "fmt-code",
+                        "<>",
+                        "Inline code",
+                        FormatOperation::InlineCode,
+                        cx,
+                    ))
+                    .child(Self::format_button(
+                        "fmt-link",
+                        "Link",
+                        "Insert link",
+                        FormatOperation::Link,
+                        cx,
+                    ))
+                    .child(Self::format_button(
+                        "fmt-ul",
+                        "• List",
+                        "Bulleted list",
+                        FormatOperation::BulletList,
+                        cx,
+                    ))
+                    .child(Self::format_button(
+                        "fmt-table",
+                        "Table",
+                        "Insert table",
+                        FormatOperation::Table,
+                        cx,
+                    ))
+                    .when(!compact, |this| {
+                        this.child(Self::format_button(
+                            "fmt-ol",
+                            "1. List",
+                            "Numbered list",
+                            FormatOperation::OrderedList,
+                            cx,
+                        ))
+                        .child(Self::format_button(
+                            "fmt-task",
+                            "Task",
+                            "Task list",
+                            FormatOperation::TaskList,
+                            cx,
+                        ))
+                        .child(Self::format_button(
+                            "fmt-quote",
+                            "Quote",
+                            "Blockquote",
+                            FormatOperation::Quote,
+                            cx,
+                        ))
+                        .child(Self::format_button(
+                            "fmt-fence",
+                            "{ }",
+                            "Code block",
+                            FormatOperation::CodeBlock,
+                            cx,
+                        ))
+                        .child(Self::format_button(
+                            "fmt-hr",
+                            "HR",
+                            "Horizontal rule",
+                            FormatOperation::HorizontalRule,
+                            cx,
+                        ))
+                    })
+                },
+            )
+            .when(
+                self.kind == DocumentKind::Image && !self.is_svg_image(),
+                |this| {
+                    this.child(
+                        Button::new("annotate")
+                            .ghost()
+                            .xsmall()
+                            .label(if self.annotation_enabled {
+                                "Annotating"
+                            } else {
+                                "Annotate"
                             })
-                        },
+                            .tooltip("Toggle freehand image annotation")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.annotation_enabled = !this.annotation_enabled;
+                                this.current_annotation = None;
+                                cx.notify();
+                            })),
                     )
-                    .when(
-                        self.kind == DocumentKind::Image && !self.is_svg_image(),
-                        |this| {
-                            this.child(
-                                Button::new("annotate")
+                    .when(self.annotation_enabled, |this| {
+                        this.child(self.render_annotation_color_picker(cx))
+                            .child(
+                                Button::new("annotation-size")
                                     .ghost()
                                     .xsmall()
-                                    .label(if self.annotation_enabled {
-                                        "Annotating"
-                                    } else {
-                                        "Annotate"
-                                    })
-                                    .tooltip("Toggle freehand image annotation")
+                                    .label(format!("Brush {:.0}", self.annotation_size))
+                                    .tooltip("Cycle brush size")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.annotation_enabled = !this.annotation_enabled;
-                                        this.current_annotation = None;
+                                        this.annotation_size = match this.annotation_size as u32 {
+                                            0..=3 => 4.0,
+                                            4 => 8.0,
+                                            8 => 12.0,
+                                            _ => 2.0,
+                                        };
                                         cx.notify();
                                     })),
                             )
-                            .when(self.annotation_enabled, |this| {
-                                this.child(self.render_annotation_color_picker(cx))
-                                    .child(
-                                        Button::new("annotation-size")
-                                            .ghost()
-                                            .xsmall()
-                                            .label(format!("Brush {:.0}", self.annotation_size))
-                                            .tooltip("Cycle brush size")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.annotation_size =
-                                                    match this.annotation_size as u32 {
-                                                        0..=3 => 4.0,
-                                                        4 => 8.0,
-                                                        8 => 12.0,
-                                                        _ => 2.0,
-                                                    };
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("annotation-clear")
-                                            .ghost()
-                                            .xsmall()
-                                            .label("Clear")
-                                            .tooltip("Clear annotations")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.clear_annotations(cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("annotation-save")
-                                            .ghost()
-                                            .xsmall()
-                                            .label("Save PNG")
-                                            .tooltip("Save annotated copy as PNG")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.save_annotations(window, cx);
-                                            })),
-                                    )
-                            })
-                        },
-                    ),
+                            .child(
+                                Button::new("annotation-clear")
+                                    .ghost()
+                                    .xsmall()
+                                    .label("Clear")
+                                    .tooltip("Clear annotations")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.clear_annotations(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("annotation-save")
+                                    .ghost()
+                                    .xsmall()
+                                    .label("Save PNG")
+                                    .tooltip("Save annotated copy as PNG")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_annotations(window, cx);
+                                    })),
+                            )
+                    })
+                },
             )
+    }
+
+    fn render_toolbar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let compact = width < px(320.);
+        let button_padding = if compact { px(3.) } else { px(8.) };
+        let zoom_button_size = if compact { px(24.) } else { px(28.) };
+        let mode_buttons = [ViewMode::Edit, ViewMode::Split, ViewMode::Preview]
+            .into_iter()
+            .map(|mode| {
+                Button::new(mode.label())
+                    .ghost()
+                    .xsmall()
+                    .h_7()
+                    .px(button_padding)
+                    .selected(self.mode == mode)
+                    .toggled(self.mode == mode)
+                    .when(self.mode == mode, |button| {
+                        button
+                            .bg(theme.list_active)
+                            .text_color(theme.tab_active_foreground)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .label(mode.label())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_mode(mode, cx);
+                        if let Some(focus) = this.editor_focus(cx) {
+                            window.defer(cx, move |window, cx| focus.focus(window, cx));
+                        }
+                    }))
+            });
+        v_flex()
+            .w_full()
+            .flex_none()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.title_bar)
             .child(
                 h_flex()
-                    .gap_2()
+                    .w_full()
+                    .flex_none()
+                    .min_h(px(46.))
+                    .px(if compact { px(4.) } else { px(12.) })
+                    .py_1()
+                    .gap_1p5()
                     .items_center()
-                    .child(h_flex().gap_0p5().p_0p5().rounded_md().when(
-                        self.kind.is_text_editable(),
-                        |this| {
-                            this.bg(cx.theme().muted).children(
-                                [ViewMode::Edit, ViewMode::Split, ViewMode::Preview]
-                                    .into_iter()
-                                    .map(|mode| {
-                                        Button::new(mode.label())
-                                            .ghost()
-                                            .xsmall()
-                                            .selected(self.mode == mode)
-                                            .label(mode.label())
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.set_mode(mode, cx);
-                                                if let Some(focus) = this.editor_focus(cx) {
-                                                    window.defer(cx, move |window, cx| {
-                                                        focus.focus(window, cx)
-                                                    });
-                                                }
-                                            }))
-                                    }),
-                            )
-                        },
-                    ))
+                    .justify_between()
+                    .flex_wrap()
+                    .when(self.kind.is_text_editable(), |toolbar| {
+                        toolbar.child(
+                            h_flex()
+                                .flex_none()
+                                .gap_0p5()
+                                .p_0p5()
+                                .rounded(theme.radius + px(2.))
+                                .bg(theme.muted)
+                                .children(mode_buttons),
+                        )
+                    })
                     .child(
                         h_flex()
+                            .ml_auto()
+                            .flex_none()
                             .gap_0p5()
                             .child(
                                 Button::new("zoom-out")
                                     .ghost()
                                     .xsmall()
+                                    .size(zoom_button_size)
                                     .label("−")
+                                    .accessibility_label("Zoom out")
                                     .tooltip("Zoom out")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.preview_zoom = (this.preview_zoom - 0.25).max(0.5);
@@ -901,7 +921,9 @@ impl DocumentView {
                                     Button::new("zoom-reset")
                                         .ghost()
                                         .xsmall()
+                                        .h_7()
                                         .label(format!("{:.0}%", self.preview_zoom * 100.0))
+                                        .accessibility_label("Reset zoom to 100%")
                                         .tooltip("Reset zoom to 100%")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.preview_zoom = 1.0;
@@ -913,7 +935,9 @@ impl DocumentView {
                                 Button::new("zoom-in")
                                     .ghost()
                                     .xsmall()
+                                    .size(zoom_button_size)
                                     .label("+")
+                                    .accessibility_label("Zoom in")
                                     .tooltip("Zoom in")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.preview_zoom = (this.preview_zoom + 0.25).min(4.0);
@@ -922,21 +946,36 @@ impl DocumentView {
                             ),
                     ),
             )
+            .when(
+                (self.kind == DocumentKind::Markdown && self.mode != ViewMode::Preview)
+                    || (self.kind == DocumentKind::Image && !self.is_svg_image()),
+                |toolbar| {
+                    toolbar.child(
+                        div()
+                            .w_full()
+                            .px(if compact { px(4.) } else { px(12.) })
+                            .pb_1()
+                            .child(self.render_document_tools(width < px(560.), cx)),
+                    )
+                },
+            )
     }
 
-    fn render_editor(&self) -> impl IntoElement {
-        div().size_full().child(
+    fn render_editor(&self, cx: &App) -> impl IntoElement {
+        let background = cx.theme().title_bar;
+        div().size_full().bg(background).pt_3().px_1().child(
             Editor::new(&self.editor)
                 .h(relative(1.))
                 .text_size(px(14.))
                 .line_height(relative(1.55))
                 .p_0()
-                .border_0(),
+                .border_0()
+                .bg(background),
         )
     }
 
-    fn render_preview(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut table = StyleRefinement::default();
+    fn render_preview(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut table = StyleRefinement::default().bg(cx.theme().background);
         table.overflow.x = Some(Overflow::Scroll);
         let header = StyleRefinement::default()
             .bg(cx.theme().muted)
@@ -944,7 +983,7 @@ impl DocumentView {
             .font_weight(FontWeight::SEMIBOLD);
         let cells = StyleRefinement::default().font_family(cx.theme().font_family.clone());
         let markdown = self.kind == DocumentKind::Markdown;
-        let reading_size = px(18. * self.preview_zoom);
+        let reading_size = px(17.5 * self.preview_zoom);
         let mut style = TextViewStyle::default()
             .table(table)
             .table_head(header)
@@ -955,7 +994,7 @@ impl DocumentView {
                 .paragraph_gap(rems(0.9))
                 .heading_font_size(|level, body| {
                     let scale = match level {
-                        1 => 1.65,
+                        1 => 1.85,
                         2 => 1.35,
                         3 => 1.18,
                         4 => 1.08,
@@ -1077,10 +1116,11 @@ impl DocumentView {
                 .when(markdown, |view| {
                     view.font_family(reading_font(cx))
                         .text_size(reading_size)
-                        .line_height(relative(1.6))
+                        .line_height(relative(1.65))
                 })
-                .px_5()
-                .py_4()
+                .w_full()
+                .px(if compact { px(14.) } else { px(28.) })
+                .py(if compact { px(10.) } else { px(24.) })
                 .scrollable(true)
                 .selectable(true)
                 .bg(cx.theme().background),
@@ -1171,16 +1211,22 @@ impl DocumentView {
         }
 
         match self.mode {
-            ViewMode::Edit => self.render_editor().into_any_element(),
-            ViewMode::Preview => self.render_preview(cx).into_any_element(),
-            ViewMode::Split => (if compact {
-                v_resizable("document-split-vertical")
-            } else {
-                h_resizable("document-split-horizontal")
-            })
-            .child(resizable_panel().child(self.render_editor()))
-            .child(resizable_panel().child(self.render_preview(cx)))
-            .into_any_element(),
+            ViewMode::Edit => self.render_editor(cx).into_any_element(),
+            ViewMode::Preview => self.render_preview(compact, cx).into_any_element(),
+            ViewMode::Split => {
+                let group = if compact {
+                    v_resizable("document-split-vertical")
+                } else {
+                    h_resizable("document-split-horizontal")
+                };
+                let panel = || {
+                    resizable_panel().when(compact, |panel| panel.size_range(px(40.)..Pixels::MAX))
+                };
+                group
+                    .child(panel().child(self.render_editor(cx)))
+                    .child(panel().child(self.render_preview(compact, cx)))
+                    .into_any_element()
+            }
         }
     }
 
@@ -1200,7 +1246,7 @@ impl DocumentView {
         h_flex()
             .flex_none()
             .w_full()
-            .h_7()
+            .h(if compact { px(28.) } else { px(32.) })
             .gap_3()
             .px_3()
             .text_xs()
@@ -1217,6 +1263,7 @@ impl DocumentView {
                             .ghost()
                             .xsmall()
                             .icon(IconName::Copy)
+                            .accessibility_label("Copy file path")
                             .tooltip("Copy file path")
                             .on_click(move |_, window, cx| {
                                 _ = owner.update(cx, |app, cx| {
@@ -1254,15 +1301,23 @@ impl DocumentView {
 
 impl Render for DocumentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let compact = window.viewport_size().width < px(720.);
+        let viewport_width = window.viewport_size().width;
+        let workspace_width = self
+            .owner
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .map(|owner| owner.read(cx).workspace_width(viewport_width))
+            .unwrap_or(viewport_width);
+        let compact = workspace_width < px(560.);
         v_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(self.render_toolbar(compact, cx))
+            .child(self.render_toolbar(workspace_width, cx))
             .child(
                 div()
                     .flex_1()
+                    .min_h_0()
                     .overflow_hidden()
                     .child(self.render_content(compact, cx)),
             )
