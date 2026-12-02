@@ -3,6 +3,12 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      macos_tag:
+        description: Existing release tag to build the macOS package for
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -12,23 +18,36 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            asset_os: windows-x64
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            asset_os: linux-x64
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            asset_os: macos-x64
+        os: ${{ fromJSON(inputs.macos_tag && '["macos-15-intel"]' || '["windows-latest","ubuntu-22.04","macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
+    env:
+      RELEASE_TAG: ${{ inputs.macos_tag || github.ref_name }}
+      TARGET: >-
+        ${{ matrix.os == 'windows-latest' && 'x86_64-pc-windows-msvc' ||
+            matrix.os == 'ubuntu-22.04' && 'x86_64-unknown-linux-gnu' ||
+            'x86_64-apple-darwin' }}
+      ASSET_OS: >-
+        ${{ matrix.os == 'windows-latest' && 'windows-x64' ||
+            matrix.os == 'ubuntu-22.04' && 'linux-x64' ||
+            'macos-x64' }}
     steps:
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && ! "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "Choose an existing release tag such as v3.4.1" >&2
+            exit 1
+          fi
+          echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          target: ${{ matrix.target }}
+          target: ${{ env.TARGET }}
 
       - uses: Swatinem/rust-cache@v2
 
@@ -39,12 +58,7 @@ jobs:
           sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libxkbcommon-dev libfontconfig-dev
 
       - name: Build mdpeek
-        run: cargo build --release -p mdpeek --target ${{ matrix.target }}
-
-      - name: Resolve version
-        id: ver
-        shell: bash
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        run: cargo build --locked --release -p mdpeek --target ${{ env.TARGET }}
 
       - name: Install NSIS
         if: runner.os == 'Windows'
@@ -67,8 +81,8 @@ jobs:
           $version = "${{ steps.ver.outputs.version }}"
           New-Item -ItemType Directory -Force artifacts | Out-Null
           New-Item -ItemType Directory -Force nsis-build/plugins | Out-Null
-          Compress-Archive "target/${{ matrix.target }}/release/mdpeek.exe" "artifacts/mdpeek-$version-${{ matrix.asset_os }}.zip"
-          Copy-Item "target/${{ matrix.target }}/release/mdpeek.exe" "nsis-build/mdpeek.exe"
+          Compress-Archive "target/${{ env.TARGET }}/release/mdpeek.exe" "artifacts/mdpeek-$version-${{ env.ASSET_OS }}.zip"
+          Copy-Item "target/${{ env.TARGET }}/release/mdpeek.exe" "nsis-build/mdpeek.exe"
           Copy-Item "packaging/windows/icon.ico" "nsis-build/icon.ico"
           Copy-Item "packaging/windows/mdpeek.nsi" "nsis-build/mdpeek.nsi"
           Copy-Item "packaging/windows/plugins/nsis_tauri_utils.dll" "nsis-build/plugins/nsis_tauri_utils.dll"
@@ -123,9 +137,10 @@ jobs:
         shell: bash
         run: |
           mkdir -p artifacts
-          tar -C "target/${{ matrix.target }}/release" -czf "artifacts/mdpeek-${{ steps.ver.outputs.version }}-${{ matrix.asset_os }}.tar.gz" mdpeek
+          tar -C "target/${{ env.TARGET }}/release" -czf "artifacts/mdpeek-${{ steps.ver.outputs.version }}-${{ env.ASSET_OS }}.tar.gz" mdpeek
 
       - name: Extract release notes
+        if: github.event_name == 'push'
         shell: bash
         run: |
           VERSION='${{ steps.ver.outputs.version }}'
@@ -140,9 +155,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          VERSION='${{ steps.ver.outputs.version }}'
-          gh release view "v$VERSION" >/dev/null 2>&1 || \
-            gh release create "v$VERSION" artifacts/* \
-              --title "mdpeek v$VERSION" \
-              --notes-file release-notes.md
-          gh release upload "v$VERSION" artifacts/* --clobber
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            gh release upload "$RELEASE_TAG" artifacts/*
+          else
+            gh release view "$RELEASE_TAG" >/dev/null 2>&1 || \
+              gh release create "$RELEASE_TAG" artifacts/* \
+                --title "mdpeek $RELEASE_TAG" \
+                --notes-file release-notes.md
+            gh release upload "$RELEASE_TAG" artifacts/* --clobber
+          fi
