@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-02
+
+### Changed
+
+- Refreshed the light and dark workspace, including Quick Open, file tabs, the explorer, and the welcome screen.
+- Improved the Edit, Split, and Preview controls and kept the active tab visible as the window narrows.
+
+### Fixed
+
+- Embedded the Mdpeek icon in the Windows executable so Windows can show it on the taskbar and file associations.
+
+### Preview and navigation
+
 - Set Markdown previews in a larger serif face with more line spacing. Increase the editor’s monospace text size and make the outline easier to scan.
 - Make table headers easier to read in both themes and let wide preview tables scroll horizontally.
 - Include underlined Markdown headings in the outline and scroll to headings without leaving Preview.
