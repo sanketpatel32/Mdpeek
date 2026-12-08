@@ -1226,7 +1226,9 @@ impl DocumentView {
                         ImageSource::from(path)
                     }
                 })
-                .markdown_extensions(markdown_extensions())
+                .markdown_extensions(markdown_extensions(uses_mdx_extensions(
+                    self.path.as_deref(),
+                )))
                 .plugin(MathPlugin)
                 .plugin(InlineMathPlugin)
                 .plugin(MermaidPlugin)
@@ -1681,10 +1683,17 @@ fn table_to_tsv(headers: &[String], rows: &[Vec<String>]) -> String {
         .join("\n")
 }
 
-fn markdown_extensions() -> MarkdownExtensions {
-    MarkdownExtensions::default()
-        .frontmatter()
-        .mdx()
+fn uses_mdx_extensions(path: Option<&Path>) -> bool {
+    path.and_then(Path::extension)
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("mdx"))
+}
+
+fn markdown_extensions(mdx: bool) -> MarkdownExtensions {
+    let mut extensions = MarkdownExtensions::default().frontmatter();
+    if mdx {
+        extensions = extensions.mdx();
+    }
+    extensions
         .block_surface("note", |_, cx| alert_surface(cx, cx.theme().info))
         .block_surface("tip", |_, cx| alert_surface(cx, cx.theme().success))
         .block_surface("warning", |_, cx| alert_surface(cx, cx.theme().warning))
@@ -1893,7 +1902,16 @@ pub fn read_document(path: &Path) -> Result<DocumentSource> {
 
 #[cfg(test)]
 mod tests {
-    use super::percent_decode;
+    use super::{Path, percent_decode, uses_mdx_extensions};
+
+    #[test]
+    fn only_mdx_documents_use_mdx_preview_parsing() {
+        assert!(uses_mdx_extensions(Some(Path::new("note.mdx"))));
+        assert!(uses_mdx_extensions(Some(Path::new("note.MDX"))));
+        assert!(!uses_mdx_extensions(Some(Path::new("note.md"))));
+        assert!(!uses_mdx_extensions(Some(Path::new("note"))));
+        assert!(!uses_mdx_extensions(None));
+    }
 
     #[test]
     fn json_formatting_changes_only_whitespace() {

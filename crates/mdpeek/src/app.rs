@@ -2888,16 +2888,6 @@ impl Mdpeek {
                 bar.border_b_1().border_color(theme.border)
             })
             .bg(theme.title_bar)
-            .child(img(LOGO.clone()).size_5().flex_none())
-            .when(width >= px(900.), |bar| {
-                bar.child(
-                    div()
-                        .flex_none()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Mdpeek"),
-                )
-            })
             .child(self.render_spaces(width, cx))
             .child(
                 div()
