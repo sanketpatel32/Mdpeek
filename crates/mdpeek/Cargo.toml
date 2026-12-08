@@ -1,6 +1,6 @@
 [package]
 name = "mdpeek"
-version = "3.5.0"
+version = "3.5.1"
 description = "A quiet, fast native Markdown reader and editor"
 edition.workspace = true
 license.workspace = true
@@ -32,7 +32,7 @@ hayro = "0.9"
 lopdf = { version = "0.47", default-features = false }
 same-file = "1"
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dependencies]

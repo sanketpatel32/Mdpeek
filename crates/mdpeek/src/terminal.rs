@@ -7,6 +7,9 @@ use std::{
     },
 };
 
+#[cfg(unix)]
+use std::os::fd::{AsRawFd as _, RawFd};
+
 use alacritty_terminal::{
     event::{Event, EventListener, WindowSize},
     event_loop::{EventLoop, EventLoopSender, Msg},
@@ -126,6 +129,8 @@ struct ShellSession {
     events: EventProxy,
     #[cfg(unix)]
     pid: u32,
+    #[cfg(unix)]
+    pty_fd: RawFd,
 }
 
 impl ShellSession {
@@ -156,6 +161,8 @@ impl ShellSession {
         let pty = tty::new(&options, size.0, 0)?;
         #[cfg(unix)]
         let pid = pty.child().id();
+        #[cfg(unix)]
+        let pty_fd = pty.file().as_raw_fd();
         let event_loop = EventLoop::new(term, events.clone(), pty, true, false)?;
         *events.0.sender.lock().unwrap() = Some(event_loop.channel());
         event_loop.spawn();
@@ -163,6 +170,8 @@ impl ShellSession {
             events,
             #[cfg(unix)]
             pid,
+            #[cfg(unix)]
+            pty_fd,
         })
     }
 }
@@ -206,13 +215,9 @@ fn process_cwd(pid: u32) -> Option<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn process_cwd(pid: u32) -> Option<PathBuf> {
-    use std::{
-        ffi::OsString,
-        mem::{MaybeUninit, size_of},
-        os::unix::ffi::OsStringExt,
-    };
+    use std::{ffi::OsStr, mem::size_of, os::unix::ffi::OsStrExt as _, slice};
 
-    let mut info = MaybeUninit::<libc::proc_vnodepathinfo>::uninit();
+    let mut info = unsafe { std::mem::zeroed::<libc::proc_vnodepathinfo>() };
     let size = size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
     // SAFETY: The buffer is writable and sized for PROC_PIDVNODEPATHINFO.
     let written = unsafe {
@@ -220,25 +225,34 @@ fn process_cwd(pid: u32) -> Option<PathBuf> {
             pid as libc::c_int,
             libc::PROC_PIDVNODEPATHINFO,
             0,
-            info.as_mut_ptr().cast(),
+            (&mut info as *mut libc::proc_vnodepathinfo).cast(),
             size,
         )
     };
     if written != size {
         return None;
     }
-    // SAFETY: A full-length result initializes both vnode entries.
-    let info = unsafe { info.assume_init() };
-    let bytes = info
-        .pvi_cdir
-        .vip_path
-        .into_iter()
-        .flatten()
-        .take_while(|&byte| byte != 0)
-        .map(|byte| byte as u8)
-        .collect::<Vec<_>>();
-    let path = PathBuf::from(OsString::from_vec(bytes));
+    // SAFETY: libc stores the path as MAXPATHLEN contiguous bytes behind the nested-array type.
+    let bytes = unsafe {
+        slice::from_raw_parts(
+            info.pvi_cdir.vip_path.as_ptr().cast::<u8>(),
+            libc::MAXPATHLEN as usize,
+        )
+    };
+    let end = bytes.iter().position(|&byte| byte == 0)?;
+    let path = PathBuf::from(OsStr::from_bytes(&bytes[..end]));
     path.is_absolute().then_some(path)
+}
+
+#[cfg(unix)]
+fn shell_cwd(pty_fd: RawFd, shell_pid: u32) -> Option<PathBuf> {
+    let foreground = unsafe { libc::tcgetpgrp(pty_fd) };
+    if foreground > 0
+        && let Some(path) = process_cwd(foreground as u32)
+    {
+        return Some(path);
+    }
+    process_cwd(shell_pid)
 }
 
 #[cfg(windows)]
@@ -329,7 +343,7 @@ impl TerminalPane {
         #[cfg(unix)]
         if let TerminalState::Running(session) = &self.state
             && !session.events.0.exited.load(Ordering::Relaxed)
-            && let Some(path) = process_cwd(session.pid)
+            && let Some(path) = shell_cwd(session.pty_fd, session.pid)
         {
             *session.events.0.cwd.lock().unwrap() = path.clone();
             return path;
@@ -955,7 +969,7 @@ fn indexed_color(colors: &alacritty_terminal::term::color::Colors, index: usize)
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
-    use super::process_cwd;
+    use super::shell_cwd;
     use super::{
         Arc, AtomicBool, CellPoint, Column, Config, EventProxy, FairMutex, GridSize, Keystroke,
         Line, Msg, Mutex, Ordering, PathBuf, ShellSession, Term, TermMode, TerminalEvents,
@@ -1041,7 +1055,7 @@ mod tests {
             #[cfg(windows)]
             let current = Some(events.0.cwd.lock().unwrap().clone());
             #[cfg(unix)]
-            let current = process_cwd(session.pid);
+            let current = shell_cwd(session.pty_fd, session.pid);
             if current.as_ref() == Some(&target) && screen().contains("mdpeek_pty_ok") {
                 break;
             }

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.5.1] - 2026-12-08
+
+### Fixed
+
+- Render ordinary Markdown containing HTML comments or embedded HTML instead of failing as strict MDX. MDX parsing remains enabled for `.mdx` documents.
+- Remove duplicate application branding from the compact workspace header.
+- Start Mdpeek maximized.
+- Track the foreground Unix terminal process when restoring terminal working directories, fixing macOS terminal directory detection.
+
 ## [3.5.0] - 2026-12-03
 
 ### Added
