@@ -271,7 +271,7 @@ impl DocumentView {
             editor,
             preview,
             mode: match kind {
-                DocumentKind::Markdown => ViewMode::Split,
+                DocumentKind::Markdown => ViewMode::Preview,
                 DocumentKind::Csv
                 | DocumentKind::Xlsx
                 | DocumentKind::Image

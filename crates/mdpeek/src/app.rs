@@ -2671,8 +2671,8 @@ impl Mdpeek {
     }
 
     fn open_workspace_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.space.root_dir.is_none() {
-            self.set_status("Open a folder before searching the workspace", cx);
+        if self.space.root_dir.is_none() && self.active_document().is_none() {
+            self.set_status("Open a file or folder before searching", cx);
             return;
         }
         self.search_results.clear();
@@ -2722,10 +2722,15 @@ impl Mdpeek {
                             }))
                             .on_query(move |query, _, cx| {
                                 _ = query_owner.update(cx, |this, cx| {
-                                    this.search_results = this
-                                        .space
-                                        .root_dir
-                                        .as_ref()
+                                    let root = this.space.root_dir.clone().or_else(|| {
+                                        this.active_document()
+                                            .and_then(|document| document.read(cx).path.clone())
+                                            .and_then(|path| {
+                                                path.parent().map(|parent| parent.to_path_buf())
+                                            })
+                                    });
+                                    this.search_results = root
+                                        .as_deref()
                                         .map(|root| search_files(root, query, 100))
                                         .unwrap_or_default();
                                     cx.notify();
