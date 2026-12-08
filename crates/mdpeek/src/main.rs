@@ -50,6 +50,7 @@ fn main() {
                 KeyBinding::new("ctrl-0", ZoomReset, editor),
                 KeyBinding::new("ctrl-,", OpenSettings, editor),
                 KeyBinding::new("ctrl-p", QuickOpen, editor),
+                KeyBinding::new("ctrl-f", WorkspaceSearch, editor),
                 KeyBinding::new("ctrl-shift-f", WorkspaceSearch, editor),
                 KeyBinding::new("ctrl-shift-r", WorkspaceReplace, editor),
                 KeyBinding::new("ctrl-shift-d", DailyNote, editor),
