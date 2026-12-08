@@ -13,13 +13,13 @@ Mdpeek is being rebuilt as a pure Rust desktop application using GPUI. The forme
 
 </div>
 
-## What’s new in v3.5.1
+## What’s new in v3.5.3
 
-- Start Mdpeek maximized and keep the compact header free of duplicate application branding.
-- Render ordinary Markdown containing HTML comments or embedded HTML again; MDX parsing remains available for `.mdx` files.
-- Restore Unix terminal working directories more reliably, including on macOS.
+- Open Markdown documents directly in Preview mode.
+- Press Ctrl+F for fast workspace content search.
+- Start maximized and render ordinary Markdown containing HTML comments correctly.
 
-[Download v3.5.1 for Windows, Linux, or macOS](https://github.com/sanketpatel32/Mdpeek/releases/tag/v3.5.1).
+[Download v3.5.3 for Windows, Linux, or macOS](https://github.com/sanketpatel32/Mdpeek/releases/tag/v3.5.3).
 
 ## Current native feature set
 
