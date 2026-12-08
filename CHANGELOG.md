@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.5.3] - 2026-12-08
+
+### Fixed
+
+- Maximize Mdpeek reliably on startup.
+
+## [3.5.2] - 2026-12-08
+
+### Changed
+
+- Open Markdown documents in Preview mode by default.
+- Open fast workspace content search with Ctrl+F. Searching an opened file without a workspace folder searches that file's folder.
+
 ## [3.5.1] - 2026-12-08
 
 ### Fixed

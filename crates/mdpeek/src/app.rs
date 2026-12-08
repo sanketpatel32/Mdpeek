@@ -350,6 +350,7 @@ fn quick_open_item(path: &StdPath) -> CommandItem {
 
 impl Mdpeek {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, initial_paths: &[PathBuf]) -> Self {
+        window.zoom_window();
         let session = load_session();
         let mut this = Self {
             space: LiveSpace::default(),
