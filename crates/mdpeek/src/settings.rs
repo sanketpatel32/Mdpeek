@@ -63,6 +63,36 @@ pub fn recent_files(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     unique_existing_files(paths).take(RECENT_LIMIT).collect()
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PageWidth {
+    #[default]
+    Standard,
+    Wide,
+    Full,
+}
+
+impl PageWidth {
+    pub const ALL: [Self; 3] = [Self::Standard, Self::Wide, Self::Full];
+
+    /// Max width of the Markdown content column; `None` fills the window.
+    pub fn max_width(self) -> Option<f32> {
+        match self {
+            Self::Standard => Some(820.),
+            Self::Wide => Some(1020.),
+            Self::Full => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::Wide => "Wide",
+            Self::Full => "Full",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
     #[serde(default = "default_true")]
@@ -71,12 +101,14 @@ pub struct AppSettings {
     pub editor_word_wrap: bool,
     #[serde(default)]
     pub autosave: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub auto_update: bool,
     #[serde(default)]
     pub typewriter_mode: bool,
     #[serde(default = "default_true")]
     pub version_history: bool,
+    #[serde(default)]
+    pub page_width: PageWidth,
 }
 
 impl Default for AppSettings {
@@ -85,9 +117,10 @@ impl Default for AppSettings {
             editor_line_numbers: true,
             editor_word_wrap: true,
             autosave: false,
-            auto_update: false,
+            auto_update: true,
             typewriter_mode: false,
             version_history: true,
+            page_width: PageWidth::Standard,
         }
     }
 }
@@ -155,16 +188,49 @@ mod tests {
         assert!(settings.editor_line_numbers);
         assert!(settings.editor_word_wrap);
         assert!(!settings.autosave);
+        assert!(settings.auto_update);
         assert!(!settings.typewriter_mode);
         assert!(settings.version_history);
+        assert_eq!(settings.page_width, PageWidth::Standard);
+    }
+
+    #[test]
+    fn page_width_labels_and_widths_cover_every_option() {
+        assert_eq!(PageWidth::Standard.max_width(), Some(820.));
+        assert_eq!(PageWidth::Wide.max_width(), Some(1020.));
+        assert_eq!(PageWidth::Full.max_width(), None);
+        assert_eq!(
+            PageWidth::ALL.map(PageWidth::label),
+            ["Standard", "Wide", "Full"]
+        );
+    }
+
+    #[test]
+    fn page_width_round_trips_through_settings_json() {
+        let settings = AppSettings {
+            page_width: PageWidth::Wide,
+            ..AppSettings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        let restored: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.page_width, PageWidth::Wide);
+        let legacy: AppSettings = serde_json::from_str(r#"{"autosave":true}"#).unwrap();
+        assert_eq!(legacy.page_width, PageWidth::Standard);
     }
 
     #[test]
     fn older_settings_keep_history_enabled() {
         let settings: AppSettings = serde_json::from_str(r#"{"autosave":true}"#).unwrap();
         assert!(settings.autosave);
+        assert!(settings.auto_update);
         assert!(settings.version_history);
         assert!(!settings.typewriter_mode);
+    }
+
+    #[test]
+    fn explicit_auto_update_choice_is_preserved() {
+        let settings: AppSettings = serde_json::from_str(r#"{"auto_update":false}"#).unwrap();
+        assert!(!settings.auto_update);
     }
 
     #[test]

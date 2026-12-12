@@ -30,7 +30,7 @@ use crate::{
     math::{InlineMathPlugin, MathPlugin},
     mermaid::MermaidPlugin,
     pdf_view::PdfView,
-    settings::file_identity,
+    settings::{PageWidth, file_identity},
     spreadsheet::{Sheet, Workbook},
 };
 
@@ -184,6 +184,7 @@ pub struct DocumentView {
     sheet: Option<Result<Entity<TableState<Sheet>>, String>>,
     modified_at: Option<SystemTime>,
     zoom: f32,
+    page_width: PageWidth,
     typewriter_enabled: bool,
     typewriter_center_pending: bool,
     version_history_setting: bool,
@@ -296,6 +297,7 @@ impl DocumentView {
                 .and_then(|path| std::fs::metadata(path).ok())
                 .and_then(|metadata| metadata.modified().ok()),
             zoom: 1.0,
+            page_width: PageWidth::default(),
             typewriter_enabled: false,
             typewriter_center_pending: false,
             version_history_setting: false,
@@ -311,11 +313,15 @@ impl DocumentView {
     }
 
     pub fn untitled(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::untitled_with(String::new(), window, cx)
+    }
+
+    pub fn untitled_with(text: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::new(
             None,
             DocumentSource {
                 kind: DocumentKind::Markdown,
-                text: String::new(),
+                text,
                 workbook: None,
             },
             window,
@@ -556,6 +562,7 @@ impl DocumentView {
         let was_enabled = self.typewriter_enabled;
         self.typewriter_enabled = typewriter_enabled;
         self.version_history_setting = settings.version_history;
+        self.page_width = settings.page_width;
         self.editor.update(cx, |editor, cx| {
             editor.set_line_number(settings.editor_line_numbers, window, cx);
             editor.set_soft_wrap(settings.editor_word_wrap, window, cx);
@@ -1215,6 +1222,13 @@ impl DocumentView {
             })
     }
 
+    fn content_max_width(&self) -> Option<Pixels> {
+        if self.kind != DocumentKind::Markdown {
+            return None;
+        }
+        self.page_width.max_width().map(px)
+    }
+
     fn render_editor(&self, cx: &App) -> impl IntoElement {
         let background = cx.theme().title_bar;
         let editor_state = self.editor.clone();
@@ -1242,7 +1256,10 @@ impl DocumentView {
                     .line_height(relative(1.55))
                     .p_0()
                     .border_0()
-                    .bg(background),
+                    .bg(background)
+                    .when_some(self.content_max_width(), |editor, width| {
+                        editor.max_w(width).mx_auto()
+                    }),
             )
     }
 
@@ -1409,7 +1426,10 @@ impl DocumentView {
                 .py(if compact { px(10.) } else { px(24.) })
                 .scrollable(true)
                 .selectable(true)
-                .bg(cx.theme().background),
+                .bg(cx.theme().background)
+                .when_some(self.content_max_width(), |view, width| {
+                    view.max_w(width).mx_auto()
+                }),
         )
     }
 

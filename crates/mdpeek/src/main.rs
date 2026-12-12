@@ -17,6 +17,7 @@ mod pdf_view;
 mod settings;
 mod spreadsheet;
 mod table;
+mod templates;
 mod terminal;
 mod terminal_panel;
 mod text_transform;
@@ -29,8 +30,8 @@ use app::{
     LinkSelection, Mdpeek, MoveLinesDown, MoveLinesUp, NavigateBack, NavigateForward, NewTab,
     NextTab, OpenFile, OpenFolder, OpenSettings, PreviousTab, QuickOpen, Quit, QuoteSelection,
     ReloadFile, ReopenClosedTab, Save, SaveAs, SnippetPicker, StrikethroughSelection, ToggleEdit,
-    ToggleReading, ToggleSidebar, ToggleTerminal, ToggleTheme, ToggleTypewriter, WorkspaceReplace,
-    WorkspaceSearch, ZoomIn, ZoomOut, ZoomReset,
+    ToggleFocus, ToggleReading, ToggleSidebar, ToggleTerminal, ToggleTheme, ToggleTypewriter,
+    WorkspaceReplace, WorkspaceSearch, ZoomIn, ZoomOut, ZoomReset,
 };
 use gpui_kit::*;
 
@@ -71,6 +72,7 @@ fn main() {
                 KeyBinding::new("ctrl-j", JoinLines, editor),
                 KeyBinding::new("ctrl-alt-p", CommandPalette, Some("Mdpeek")),
                 KeyBinding::new("f11", ToggleReading, editor),
+                KeyBinding::new("ctrl-shift-enter", ToggleFocus, editor),
                 KeyBinding::new(
                     if cfg!(target_os = "macos") {
                         "ctrl-cmd-t"
