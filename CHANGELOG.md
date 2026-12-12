@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.7.0] - 2026-12-13
+
+### Added
+
+- Signed update downloads on startup are enabled by default for installer-based Windows builds. Ready updates appear as a notification and title-bar button, with a clear install-and-restart dialog.
+- Settings now shows the running version, and the command palette includes update check and install actions.
+- Focus mode (`Ctrl+Shift+Enter`) hides the header, sidebar, terminal, and status bar while keeping the current edit, split, or preview layout; `Esc` leaves it.
+- Markdown page width setting (Standard, Wide, or Full) applied to both the editor and the preview.
+- Reusable document templates: save the active document as a template and start new documents from one. Templates fill `{{date}}`, `{{time}}`, `{{weekday}}`, `{{title}}`, and `{{date:FORMAT}}` / `{{time:FORMAT}}` placeholders.
+
 ## [3.6.0] - 2026-12-13
 
 ### Added

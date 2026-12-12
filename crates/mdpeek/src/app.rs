@@ -18,6 +18,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     list::ListItem,
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+    notification::Notification,
     scroll::ScrollableElement,
     tab::{Tab, TabBar},
     tree::{TreeState, tree},
@@ -31,7 +32,7 @@ use crate::export::{
     markdown_to_plain_text,
 };
 use crate::settings::{
-    AppSettings, SessionState, file_identity, load_session, load_settings, recent_files,
+    AppSettings, PageWidth, SessionState, file_identity, load_session, load_settings, recent_files,
     save_session, save_settings, unique_existing_files,
 };
 use crate::table::{MarkdownTable, emit_table};
@@ -60,6 +61,7 @@ actions!(
         CommandPalettePick,
         SnippetPicker,
         SnippetPick,
+        TemplatePick,
         VersionPick,
         EditTable,
         GoToLine,
@@ -86,6 +88,7 @@ actions!(
         WorkspaceSearchPick,
         WorkspaceReplace,
         ToggleReading,
+        ToggleFocus,
         ToggleTerminal,
         ToggleTypewriter,
         OpenFolder,
@@ -112,6 +115,8 @@ actions!(
     ]
 );
 
+struct UpdateReadyNotification;
+
 pub struct Mdpeek {
     space: LiveSpace,
     other_spaces: Vec<OtherSpace>,
@@ -128,8 +133,10 @@ pub struct Mdpeek {
     command_palette: Entity<CommandState>,
     snippet_picker: Entity<CommandState>,
     version_picker: Entity<CommandState>,
+    templates_picker: Entity<CommandState>,
     search_results: Vec<SearchMatch>,
     reading_mode: bool,
+    focus_mode: bool,
     settings: AppSettings,
     update_checking: bool,
     ready_update: Option<crate::updater::PreparedUpdate>,
@@ -232,6 +239,11 @@ fn command_palette_entries() -> Vec<(&'static str, &'static str)> {
             },
         ),
         ("Document version history", ""),
+        ("Check for updates", ""),
+        ("Install downloaded update", ""),
+        ("Toggle focus mode", "Ctrl+Shift+Enter"),
+        ("New from template", ""),
+        ("Save as template", ""),
     ]
 }
 
@@ -282,6 +294,7 @@ enum SettingsToggle {
     AutoUpdate,
     Typewriter,
     VersionHistory,
+    PageWidth(PageWidth),
 }
 
 #[derive(Clone, Copy)]
@@ -392,8 +405,10 @@ impl Mdpeek {
             command_palette: cx.new(|cx| CommandState::new(window, cx)),
             snippet_picker: cx.new(|cx| CommandState::new(window, cx)),
             version_picker: cx.new(|cx| CommandState::new(window, cx)),
+            templates_picker: cx.new(|cx| CommandState::new(window, cx)),
             search_results: Vec::new(),
             reading_mode: false,
+            focus_mode: false,
             settings: load_settings(),
             update_checking: false,
             ready_update: None,
@@ -1525,6 +1540,9 @@ impl Mdpeek {
             SettingsToggle::VersionHistory => {
                 self.settings.version_history = !self.settings.version_history;
             }
+            SettingsToggle::PageWidth(width) => {
+                self.settings.page_width = width;
+            }
         }
         if matches!(
             setting,
@@ -1532,6 +1550,7 @@ impl Mdpeek {
                 | SettingsToggle::WordWrap
                 | SettingsToggle::Typewriter
                 | SettingsToggle::VersionHistory
+                | SettingsToggle::PageWidth(_)
         ) {
             let documents = self.open_documents().cloned().collect::<Vec<_>>();
             for document in documents {
@@ -1574,7 +1593,8 @@ impl Mdpeek {
             .spawn(async { crate::updater::prepare() });
         cx.spawn(async move |owner, cx| {
             let result = check.await;
-            _ = owner.update(cx, |app, cx| {
+            let notification_owner = owner.clone();
+            _ = owner.update_in(cx, move |app, window, cx| {
                 app.update_checking = false;
                 if !manual && !app.settings.auto_update {
                     cx.refresh_windows();
@@ -1582,11 +1602,33 @@ impl Mdpeek {
                 }
                 match result {
                     Ok(Some(update)) => {
-                        app.set_status(
-                            format!("Mdpeek {} is ready to install", update.version),
+                        let version = update.version.clone();
+                        app.set_status(format!("Mdpeek {version} is ready to install"), cx);
+                        app.ready_update = Some(update);
+                        let owner = notification_owner.clone();
+                        window.push_notification(
+                            Notification::info(format!(
+                                "Mdpeek {version} has been downloaded and verified."
+                            ))
+                            .title("Update ready")
+                            .id::<UpdateReadyNotification>()
+                            .action(move |_, _, notification_cx| {
+                                let owner = owner.clone();
+                                let notification = notification_cx.weak_entity();
+                                Button::new("install-ready-update")
+                                    .primary()
+                                    .label("Install")
+                                    .on_click(move |_, window, cx| {
+                                        _ = notification.update(cx, |notification, cx| {
+                                            notification.dismiss(window, cx)
+                                        });
+                                        _ = owner.update(cx, |app, cx| {
+                                            app.open_update_dialog(window, cx)
+                                        });
+                                    })
+                            }),
                             cx,
                         );
-                        app.ready_update = Some(update);
                     }
                     Ok(None) if manual => app.set_status("Mdpeek is up to date", cx),
                     Err(error) if manual => {
@@ -1622,6 +1664,73 @@ impl Mdpeek {
         }
     }
 
+    fn open_update_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(version) = self
+            .ready_update
+            .as_ref()
+            .map(|update| update.version.clone())
+        else {
+            self.set_status("No downloaded update is ready", cx);
+            return;
+        };
+        let dirty = self.dirty_documents(cx).len();
+        let message = if dirty == 0 {
+            format!(
+                "Mdpeek {version} has been downloaded and verified. The app will close, install the update, and reopen."
+            )
+        } else {
+            format!(
+                "Mdpeek {version} has been downloaded and verified. Save or close {dirty} modified document{} before installing.",
+                if dirty == 1 { "" } else { "s" }
+            )
+        };
+        let owner = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let owner = owner.clone();
+            let message = message.clone();
+            let version = version.clone();
+            dialog
+                .title("Update ready")
+                .w(px(460.))
+                .content(move |content, _, _cx| {
+                    let install_owner = owner.clone();
+                    content.child(
+                        v_flex()
+                            .w_full()
+                            .gap_3()
+                            .p_4()
+                            .child(div().text_sm().child(message.clone()))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("update-later")
+                                            .outline()
+                                            .label("Later")
+                                            .on_click(move |_, window, cx| {
+                                                window.close_dialog(cx);
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("update-install")
+                                            .primary()
+                                            .disabled(dirty > 0)
+                                            .label(format!("Install {version} and restart"))
+                                            .on_click(move |_, window, cx| {
+                                                window.close_dialog(cx);
+                                                _ = install_owner.update(cx, |app, cx| {
+                                                    app.install_update(window, cx)
+                                                });
+                                            }),
+                                    ),
+                            ),
+                    )
+                })
+        });
+    }
+
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let owner = cx.weak_entity();
         let current_settings = self.settings.clone();
@@ -1648,6 +1757,7 @@ impl Mdpeek {
                     let typewriter_owner = owner.clone();
                     let history_owner = owner.clone();
                     let theme_owner = owner.clone();
+                    let page_owner = owner.clone();
                     let auto_owner = owner.clone();
                     let update_owner = owner.clone();
                     content.child(
@@ -1745,7 +1855,41 @@ impl Mdpeek {
                                                 _ = theme_owner
                                                     .update(cx, |this, cx| this.toggle_theme(cx));
                                             }),
-                                    ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child("Markdown page width"),
+                                    )
+                                    .child(h_flex().gap_2().children(PageWidth::ALL.map(
+                                        |width| {
+                                            let page_owner = page_owner.clone();
+                                            let active = current_settings.page_width == width;
+                                            let button = Button::new(match width {
+                                                PageWidth::Standard => {
+                                                    "settings-page-width-standard"
+                                                }
+                                                PageWidth::Wide => "settings-page-width-wide",
+                                                PageWidth::Full => "settings-page-width-full",
+                                            })
+                                            .label(width.label());
+                                            let button = if active {
+                                                button.primary()
+                                            } else {
+                                                button.outline()
+                                            };
+                                            button.on_click(move |_, window, cx| {
+                                                _ = page_owner.update(cx, |this, cx| {
+                                                    this.toggle_setting(
+                                                        SettingsToggle::PageWidth(width),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            })
+                                        },
+                                    ))),
                             )
                             .when(crate::updater::supported(), |view| {
                                 view.child(
@@ -1753,8 +1897,17 @@ impl Mdpeek {
                                         .gap_2()
                                         .child(div().text_sm().font_bold().child("Updates"))
                                         .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!(
+                                                    "Current version {}",
+                                                    env!("CARGO_PKG_VERSION")
+                                                )),
+                                        )
+                                        .child(
                                             Checkbox::new("settings-auto-update")
-                                                .label("Automatically download updates on startup")
+                                                .label("Download updates on startup")
                                                 .checked(current_settings.auto_update)
                                                 .on_click(move |_, window, cx| {
                                                     _ = auto_owner.update(cx, |app, cx| {
@@ -1771,8 +1924,9 @@ impl Mdpeek {
                                                 .primary()
                                                 .label(format!("Install {version} and restart"))
                                                 .on_click(move |_, window, cx| {
+                                                    window.close_dialog(cx);
                                                     _ = update_owner.update(cx, |app, cx| {
-                                                        app.install_update(window, cx)
+                                                        app.open_update_dialog(window, cx)
                                                     });
                                                 }),
                                             None => Button::new("settings-check-updates")
@@ -1804,10 +1958,18 @@ impl Mdpeek {
         let markdown = self
             .active_document()
             .is_some_and(|document| document.read(cx).kind == DocumentKind::Markdown);
+        let updates_supported = crate::updater::supported();
+        let update_ready = self.ready_update.is_some();
         let entries = command_palette_entries()
             .into_iter()
             .enumerate()
-            .filter(|(row, _)| markdown || !matches!(row, 14 | 51..=53 | 55))
+            .filter(|(row, _)| {
+                let markdown_only = matches!(row, 14 | 51..=53 | 55);
+                let update_command = matches!(row, 56 | 57);
+                (markdown || !markdown_only)
+                    && (!update_command || updates_supported)
+                    && (*row != 57 || update_ready)
+            })
             .collect::<Vec<_>>();
         let owner = cx.weak_entity();
         let focus_on_mount = Rc::new(Cell::new(true));
@@ -1957,6 +2119,11 @@ impl Mdpeek {
             }
             54 => self.toggle_typewriter_mode(window, cx),
             55 => self.open_version_history(window, cx),
+            56 => self.check_for_updates(true, cx),
+            57 => self.open_update_dialog(window, cx),
+            58 => self.toggle_focus_mode(window, cx),
+            59 => self.open_template_picker(window, cx),
+            60 => self.save_active_as_template(window, cx),
             _ => {}
         }
     }
@@ -2021,6 +2188,197 @@ impl Mdpeek {
         };
         document.update(cx, |document, cx| document.insert_text(content, window, cx));
         self.set_status(format!("Inserted {label}"), cx);
+    }
+
+    fn open_template_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let templates = crate::templates::list_templates();
+        if templates.is_empty() {
+            self.set_status("No templates yet · save a document as a template first", cx);
+            return;
+        }
+        let command = self.templates_picker.clone();
+        command.update(cx, |command, cx| {
+            command.set_query("", window, cx);
+            command.set_selected_index(Some(Default::default()), window, cx);
+        });
+        let owner = cx.weak_entity();
+        let focus_on_mount = Rc::new(Cell::new(true));
+        window.open_dialog(cx, move |dialog, _, _| {
+            let command = command.clone();
+            let owner = owner.clone();
+            let focus_on_mount = focus_on_mount.clone();
+            let templates = templates.clone();
+            dialog
+                .close_button(false)
+                .p_0()
+                .content(move |content, window, cx| {
+                    if focus_on_mount.replace(false) {
+                        let command = command.clone();
+                        window.defer(cx, move |window, cx| {
+                            command.read(cx).focus_handle(cx).focus(window, cx);
+                        });
+                    }
+                    let confirm_owner = owner.clone();
+                    let confirm_templates = templates.clone();
+                    content.child(
+                        Command::new(&command)
+                            .w(px(560.))
+                            .bordered(false)
+                            .rounded(cx.theme().radius_lg)
+                            .placeholder("New document from template...")
+                            .items(templates.iter().map(|template| {
+                                CommandItem::new()
+                                    .label(template.name.clone())
+                                    .keywords([template.path.display().to_string()])
+                                    .icon(IconName::FileText)
+                                    .action(Box::new(TemplatePick))
+                            }))
+                            .on_confirm(move |index, window, cx| {
+                                let Some(template) = confirm_templates.get(index.row).cloned()
+                                else {
+                                    return;
+                                };
+                                let owner = confirm_owner.clone();
+                                window.close_dialog(cx);
+                                window.defer(cx, move |window, cx| {
+                                    _ = owner.update(cx, |this, cx| {
+                                        this.new_from_template(template, window, cx)
+                                    });
+                                });
+                            }),
+                    )
+                })
+        });
+    }
+
+    fn new_from_template(
+        &mut self,
+        template: crate::templates::Template,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source = match std::fs::read_to_string(&template.path) {
+            Ok(source) => source,
+            Err(error) => {
+                self.set_status(
+                    format!(
+                        "Could not read template {}: {error}",
+                        template.path.display()
+                    ),
+                    cx,
+                );
+                return;
+            }
+        };
+        let content =
+            crate::templates::fill_placeholders(&source, &template.name, chrono::Local::now());
+        let document = cx.new(|cx| {
+            let mut document = DocumentView::untitled_with(content, window, cx);
+            document.set_mode(ViewMode::Edit, cx);
+            document
+        });
+        self.add_document(document, window, cx);
+        self.sync_explorer_selection(cx);
+        self.focus_active(window, cx);
+        self.set_status(
+            format!("New document from template \"{}\"", template.name),
+            cx,
+        );
+    }
+
+    fn save_active_as_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = self.active_document() else {
+            self.set_status("Open a document before saving a template", cx);
+            return;
+        };
+        let (kind, path, value) = document.read_with(cx, |document, cx| {
+            (document.kind, document.path.clone(), document.value(cx))
+        });
+        if !kind.is_text_editable() {
+            self.set_status("Templates can only be saved from text documents", cx);
+            return;
+        }
+        if value.trim().is_empty() {
+            self.set_status("The document is empty", cx);
+            return;
+        }
+        let default_name = path
+            .as_ref()
+            .and_then(|path| path.file_stem())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Template".to_string());
+        let name_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(default_name)
+                .placeholder("Template name")
+        });
+        let owner = cx.weak_entity();
+        let focus_on_mount = Rc::new(Cell::new(true));
+        window.open_dialog(cx, move |dialog, _, _| {
+            let name_input = name_input.clone();
+            let owner = owner.clone();
+            let focus_on_mount = focus_on_mount.clone();
+            let value = value.clone();
+            dialog
+                .title("Save as template")
+                .w(px(440.))
+                .content(move |content, window, cx| {
+                    if focus_on_mount.replace(false) {
+                        let name_input = name_input.clone();
+                        window.defer(cx, move |window, cx| {
+                            name_input.read(cx).focus_handle(cx).focus(window, cx);
+                        });
+                    }
+                    let save_owner = owner.clone();
+                    let save_input = name_input.clone();
+                    let save_value = value.clone();
+                    content.child(
+                        v_flex()
+                            .w_full()
+                            .gap_3()
+                            .p_4()
+                            .child(Input::new(&name_input).w_full())
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("template-cancel")
+                                            .outline()
+                                            .label("Cancel")
+                                            .on_click(|_, window, cx| {
+                                                window.close_dialog(cx);
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("template-save")
+                                            .primary()
+                                            .label("Save template")
+                                            .on_click(move |_, window, cx| {
+                                                let name = save_input.read(cx).value().to_string();
+                                                window.close_dialog(cx);
+                                                _ = save_owner.update(cx, |this, cx| {
+                                                    this.save_template_named(
+                                                        name,
+                                                        save_value.clone(),
+                                                        cx,
+                                                    );
+                                                    this.focus_active(window, cx);
+                                                });
+                                            }),
+                                    ),
+                            ),
+                    )
+                })
+        });
+    }
+
+    fn save_template_named(&mut self, name: String, content: String, cx: &mut Context<Self>) {
+        match crate::templates::save_template(&name, &content) {
+            Ok(path) => self.set_status(format!("Saved template {}", path.display()), cx),
+            Err(error) => self.set_status(format!("Could not save template: {error}"), cx),
+        }
     }
 
     fn open_version_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2947,12 +3305,25 @@ impl Mdpeek {
 
     fn toggle_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reading_mode = !self.reading_mode;
-        if self.reading_mode
-            && let Some(document) = self.active_document()
-        {
-            document.update(cx, |document, cx| document.show_preview(cx));
+        if self.reading_mode {
+            self.focus_mode = false;
+            if let Some(document) = self.active_document() {
+                document.update(cx, |document, cx| document.show_preview(cx));
+            }
         }
         self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    fn toggle_focus_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_mode = !self.focus_mode;
+        if self.focus_mode {
+            self.reading_mode = false;
+            self.set_status("Focus mode · Esc to exit", cx);
+        } else {
+            self.set_status("Focus mode off", cx);
+        }
+        self.focus_active(window, cx);
         cx.notify();
     }
 
@@ -3072,6 +3443,10 @@ impl Mdpeek {
         let dark = theme.is_dark();
         let active_bg = theme.list_active;
         let active_fg = theme.primary;
+        let update_version = self
+            .ready_update
+            .as_ref()
+            .map(|update| update.version.clone());
         h_flex()
             .w_full()
             .h_9()
@@ -3094,6 +3469,20 @@ impl Mdpeek {
             .child(
                 h_flex()
                     .flex_none()
+                    .when_some(update_version, |bar, version| {
+                        bar.child(
+                            Button::new("workspace-update")
+                                .primary()
+                                .xsmall()
+                                .icon(IconName::ArrowUp)
+                                .label(format!("Update {version}"))
+                                .accessibility_label(format!("Install mdpeek {version}"))
+                                .tooltip(format!("Install mdpeek {version} and restart"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_update_dialog(window, cx)
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("workspace-quick-open")
                             .ghost()
@@ -3299,7 +3688,7 @@ impl Mdpeek {
     }
 
     pub(crate) fn workspace_width(&self, width: Pixels) -> Pixels {
-        if self.reading_mode {
+        if self.reading_mode || self.focus_mode {
             return width;
         }
         let sidebar = if self.space.sidebar_visible {
@@ -3824,8 +4213,9 @@ impl Render for Mdpeek {
         }
         let inset = Self::workspace_inset(width);
         let workspace_width = self.workspace_width(width);
+        let bare = self.reading_mode || self.focus_mode;
         let tab_layout = (width, self.space.active, self.space.documents.len());
-        if !self.reading_mode && self.tab_layout != Some(tab_layout) {
+        if !bare && self.tab_layout != Some(tab_layout) {
             self.tab_layout = Some(tab_layout);
             self.tab_scroll.scroll_to_item(self.space.active);
         }
@@ -3833,6 +4223,14 @@ impl Render for Mdpeek {
             .id("mdpeek-root")
             .key_context("Mdpeek")
             .track_focus(&self.focus_handle)
+            .when(self.focus_mode, |this| {
+                this.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.toggle_focus_mode(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+            })
             .size_full()
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().foreground)
@@ -3992,6 +4390,9 @@ impl Render for Mdpeek {
             .on_action(cx.listener(|this, _: &ToggleReading, window, cx| {
                 this.toggle_reading(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleFocus, window, cx| {
+                this.toggle_focus_mode(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleTypewriter, window, cx| {
                 this.toggle_typewriter_mode(window, cx);
             }))
@@ -4059,15 +4460,13 @@ impl Render for Mdpeek {
                 this.quit_requested(window, cx);
             }))
             .child(gpui_kit::base::TextSelectionLayer)
-            .when(!self.reading_mode, |this| {
-                this.child(self.render_header(width, cx))
-            })
+            .when(!bare, |this| this.child(self.render_header(width, cx)))
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .when(self.space.sidebar_visible && !self.reading_mode, |this| {
+                    .when(self.space.sidebar_visible && !bare, |this| {
                         this.child(self.render_sidebar(width, cx))
                     })
                     .child(
@@ -4076,10 +4475,9 @@ impl Render for Mdpeek {
                             .min_w_0()
                             .min_h_0()
                             .h_full()
-                            .when(
-                                !self.reading_mode && active_document.is_none(),
-                                |workspace| workspace.p(inset),
-                            )
+                            .when(!bare && active_document.is_none(), |workspace| {
+                                workspace.p(inset)
+                            })
                             .child(
                                 div()
                                     .w_full()
@@ -4087,30 +4485,38 @@ impl Render for Mdpeek {
                                     .min_h_0()
                                     .overflow_hidden()
                                     .bg(cx.theme().background)
-                                    .when(
-                                        !self.reading_mode && active_document.is_none(),
-                                        |surface| {
-                                            surface
-                                                .rounded(cx.theme().radius_lg)
-                                                .border_1()
-                                                .border_color(cx.theme().border)
-                                        },
-                                    )
+                                    .when(!bare && active_document.is_none(), |surface| {
+                                        surface
+                                            .rounded(cx.theme().radius_lg)
+                                            .border_1()
+                                            .border_color(cx.theme().border)
+                                    })
                                     .map(|surface| match active_document {
                                         Some(document) => surface.child(document),
                                         None => surface
                                             .child(self.render_empty_state(workspace_width, cx)),
                                     }),
                             )
-                            .when(
-                                !self.reading_mode && self.space.terminal.visible,
-                                |workspace| workspace.child(self.render_terminal(height, cx)),
-                            ),
+                            .when(!bare && self.space.terminal.visible, |workspace| {
+                                workspace.child(self.render_terminal(height, cx))
+                            }),
                     ),
             )
-            .when(
-                !self.reading_mode && self.status_message.is_some(),
-                |this| this.child(self.render_status_message(cx)),
-            )
+            .when(!bare && self.status_message.is_some(), |this| {
+                this.child(self.render_status_message(cx))
+            })
+            .when(self.focus_mode, |this| {
+                this.child(
+                    div().absolute().top_2().right_2().child(
+                        Button::new("exit-focus-mode")
+                            .ghost()
+                            .small()
+                            .label("Exit focus (Esc)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_focus_mode(window, cx);
+                            })),
+                    ),
+                )
+            })
     }
 }

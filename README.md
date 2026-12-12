@@ -13,13 +13,14 @@ Mdpeek is being rebuilt as a pure Rust desktop application using GPUI. The forme
 
 </div>
 
-## What’s new in v3.6.0
+## What’s new in v3.7.0
 
-- Continue Markdown lists, tasks, numbered items, and quotes automatically while typing.
-- Keep the writing line centered with optional typewriter scrolling (`Alt+Shift+T`, `Ctrl+Cmd+T` on macOS).
-- Restore recent local Markdown versions from the command palette.
+- Signed update downloads on startup are enabled by default for installer-based Windows builds.
+- Ready updates appear as a notification and visible title-bar button with a guided install-and-restart dialog.
+- Focus mode (`Ctrl+Shift+Enter`) hides the workspace chrome while you keep editing; `Esc` leaves it.
+- Choose a Standard, Wide, or Full Markdown page width, and create documents from reusable templates with date, time, weekday, and title placeholders.
 
-[Download v3.6.0 for Windows, Linux, or macOS](https://github.com/sanketpatel32/Mdpeek/releases/tag/v3.6.0).
+[Download v3.7.0 for Windows, Linux, or macOS](https://github.com/sanketpatel32/Mdpeek/releases/tag/v3.7.0).
 
 ## Current native feature set
 
@@ -41,11 +42,13 @@ Mdpeek is being rebuilt as a pure Rust desktop application using GPUI. The forme
 - HTML, plain-text, and simple PDF export
 - Visual table editing at the cursor (`Ctrl+Alt+M`) with cell, row, column, movement, deletion, and alignment controls; copy tables as Markdown/CSV/TSV and fenced code blocks
 - Markdown snippet picker (`Ctrl+Shift+S`) for common blocks and structures
+- Reusable document templates with date, time, weekday, and title placeholders, plus a Standard/Wide/Full Markdown page width
+- Focus mode (`Ctrl+Shift+Enter`) that hides the workspace chrome without leaving the current editor layout
 - Zoom controls and keyboard shortcuts for the active document
 - Text transformations for sorting, case conversion, generated tables of contents, and date insertion
 - Copy rendered HTML/plain text, browser preview, document back/forward history, and bulk tab close commands
-- Persistent settings for line numbers, word wrap, autosave, typewriter scrolling, local Markdown version history, and theme
-- Signed updates for installer-based Windows builds. In **Settings → Updates**, enable automatic downloads or check manually. Choose **Install and restart** when an update is ready.
+- Persistent settings for line numbers, word wrap, autosave, automatic updates, typewriter scrolling, Markdown page width, local Markdown version history, and theme
+- Signed updates for installer-based Windows builds. Startup downloads are enabled by default, ready updates appear as a notification and title-bar button, and **Settings → Updates** also supports manual checks and installation.
 - Document statistics with word/character counts, paragraph count, and reading time
 - Freehand image annotation with color/size controls and non-destructive PNG export
 - Document link checking (`Ctrl+Alt+I`)
@@ -127,6 +130,7 @@ cargo run -p mdpeek -- README.md path/to/workspace
 | Edit/preview Markdown | `Ctrl+E` |
 | Sidebar | `Ctrl+B` when the editor is not focused |
 | Reading mode | `F11` |
+| Focus mode | `Ctrl+Shift+Enter` |
 | Typewriter scrolling | `Alt+Shift+T` (`Ctrl+Cmd+T` on macOS) |
 | Reload | `Ctrl+R` |
 | Theme | `Ctrl+Shift+L` |
@@ -136,7 +140,7 @@ cargo run -p mdpeek -- README.md path/to/workspace
 
 ## Rebuild status
 
-This is an alpha native rebuild. Core document workflows are implemented in Rust/GPUI, but the legacy application had a much larger feature surface. Mermaid flowcharts, visual table operations, image annotation, editor line operations, formatting controls, editor preferences, transformations, document navigation history, and export/copy conveniences are now ported. Full KaTeX typesetting, additional Mermaid diagram families, rich system print preview, and templates are still pending. The current PDF export uses a simple layout.
+This is an alpha native rebuild. Core document workflows are implemented in Rust/GPUI, but the legacy application had a much larger feature surface. Mermaid flowcharts, visual table operations, image annotation, editor line operations, formatting controls, editor preferences, transformations, document navigation history, and export/copy conveniences are now ported. Full KaTeX typesetting, additional Mermaid diagram families, and rich system print preview are still pending. The current PDF export uses a simple layout.
 
 ## Contributing
 
