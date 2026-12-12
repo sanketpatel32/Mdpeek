@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.6.0] - 2026-12-13
+
+### Added
+
+- Smart Markdown typing: automatic list, task, ordered-list, and blockquote continuation when pressing Enter, including clean exits from empty items.
+- Optional typewriter scrolling keeps the line being written near the middle of the editor. Toggle it with Alt+Shift+T (Ctrl+Cmd+T on macOS) or in Settings.
+- Local Markdown version history keeps up to 20 restorable snapshots as documents are saved. Restore a version from the command palette; restoration preserves the pre-restore state, is undoable, and does not write the file until saved.
+
 ## [3.5.3] - 2026-12-08
 
 ### Fixed

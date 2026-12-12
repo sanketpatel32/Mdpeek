@@ -73,6 +73,10 @@ pub struct AppSettings {
     pub autosave: bool,
     #[serde(default)]
     pub auto_update: bool,
+    #[serde(default)]
+    pub typewriter_mode: bool,
+    #[serde(default = "default_true")]
+    pub version_history: bool,
 }
 
 impl Default for AppSettings {
@@ -82,6 +86,8 @@ impl Default for AppSettings {
             editor_word_wrap: true,
             autosave: false,
             auto_update: false,
+            typewriter_mode: false,
+            version_history: true,
         }
     }
 }
@@ -149,6 +155,16 @@ mod tests {
         assert!(settings.editor_line_numbers);
         assert!(settings.editor_word_wrap);
         assert!(!settings.autosave);
+        assert!(!settings.typewriter_mode);
+        assert!(settings.version_history);
+    }
+
+    #[test]
+    fn older_settings_keep_history_enabled() {
+        let settings: AppSettings = serde_json::from_str(r#"{"autosave":true}"#).unwrap();
+        assert!(settings.autosave);
+        assert!(settings.version_history);
+        assert!(!settings.typewriter_mode);
     }
 
     #[test]

@@ -7,7 +7,9 @@ mod document;
 mod editor_format;
 mod editor_ops;
 mod export;
+mod history;
 mod links;
+mod markdown_editing;
 mod math;
 mod mermaid;
 mod pdf;
@@ -27,8 +29,8 @@ use app::{
     LinkSelection, Mdpeek, MoveLinesDown, MoveLinesUp, NavigateBack, NavigateForward, NewTab,
     NextTab, OpenFile, OpenFolder, OpenSettings, PreviousTab, QuickOpen, Quit, QuoteSelection,
     ReloadFile, ReopenClosedTab, Save, SaveAs, SnippetPicker, StrikethroughSelection, ToggleEdit,
-    ToggleReading, ToggleSidebar, ToggleTerminal, ToggleTheme, WorkspaceReplace, WorkspaceSearch,
-    ZoomIn, ZoomOut, ZoomReset,
+    ToggleReading, ToggleSidebar, ToggleTerminal, ToggleTheme, ToggleTypewriter, WorkspaceReplace,
+    WorkspaceSearch, ZoomIn, ZoomOut, ZoomReset,
 };
 use gpui_kit::*;
 
@@ -69,6 +71,15 @@ fn main() {
                 KeyBinding::new("ctrl-j", JoinLines, editor),
                 KeyBinding::new("ctrl-alt-p", CommandPalette, Some("Mdpeek")),
                 KeyBinding::new("f11", ToggleReading, editor),
+                KeyBinding::new(
+                    if cfg!(target_os = "macos") {
+                        "ctrl-cmd-t"
+                    } else {
+                        "alt-shift-t"
+                    },
+                    ToggleTypewriter,
+                    editor,
+                ),
                 KeyBinding::new("ctrl-shift-e", OpenFolder, editor),
                 KeyBinding::new("ctrl-s", Save, editor),
                 KeyBinding::new("ctrl-alt-s", SaveAs, editor),
