@@ -12,7 +12,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     clipboard::Clipboard,
     h_flex,
-    input::{Editor, EditorState, InputEvent, Position, TabSize},
+    input::{Editor, EditorState, Enter, InputEvent, Position, TabSize},
     menu::{DropdownMenu as _, PopupMenuItem},
     resizable::{h_resizable, resizable_panel, v_resizable},
     scroll::ScrollableElement,
@@ -184,6 +184,9 @@ pub struct DocumentView {
     sheet: Option<Result<Entity<TableState<Sheet>>, String>>,
     modified_at: Option<SystemTime>,
     zoom: f32,
+    typewriter_enabled: bool,
+    typewriter_center_pending: bool,
+    version_history_setting: bool,
     annotation_enabled: bool,
     annotation_color_index: usize,
     annotation_size: f32,
@@ -237,6 +240,9 @@ impl DocumentView {
                 let value = this.editor.read(cx).value().to_string();
                 this.dirty = value != this.saved_value;
                 this.refresh_preview(&value, cx);
+                if this.typewriter_enabled {
+                    this.typewriter_center_pending = true;
+                }
                 cx.notify();
             }
         })];
@@ -290,6 +296,9 @@ impl DocumentView {
                 .and_then(|path| std::fs::metadata(path).ok())
                 .and_then(|metadata| metadata.modified().ok()),
             zoom: 1.0,
+            typewriter_enabled: false,
+            typewriter_center_pending: false,
+            version_history_setting: false,
             annotation_enabled: false,
             annotation_color_index: 0,
             annotation_size: 4.0,
@@ -518,16 +527,42 @@ impl DocumentView {
         cx.notify();
     }
 
+    fn center_typewriter_cursor(&mut self, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            let Some((caret, _)) = editor.cursor_layout() else {
+                return;
+            };
+            let input_bounds = editor.input_bounds();
+            let viewport_height = f32::from(input_bounds.size.height);
+            if viewport_height <= 0. {
+                return;
+            }
+            let content_center = f32::from(caret.origin.y - input_bounds.origin.y)
+                + f32::from(caret.size.height) / 2.;
+            let desired_scroll = viewport_height / 2. - content_center;
+            if (desired_scroll as f64 - editor.scroll_y_f64()).abs() > 1. {
+                editor.set_scroll_y_f64(f64::from(desired_scroll), cx);
+            }
+        });
+    }
+
     pub fn apply_editor_settings(
         &mut self,
         settings: &crate::settings::AppSettings,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let typewriter_enabled = settings.typewriter_mode && self.kind.is_text_editable();
+        let was_enabled = self.typewriter_enabled;
+        self.typewriter_enabled = typewriter_enabled;
+        self.version_history_setting = settings.version_history;
         self.editor.update(cx, |editor, cx| {
             editor.set_line_number(settings.editor_line_numbers, window, cx);
             editor.set_soft_wrap(settings.editor_word_wrap, window, cx);
         });
+        if typewriter_enabled && !was_enabled {
+            self.center_typewriter_cursor(cx);
+        }
     }
 
     pub fn selected_range(&self, cx: &App) -> std::ops::Range<usize> {
@@ -645,6 +680,19 @@ impl DocumentView {
     }
 
     pub fn save(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Result<()> {
+        self.save_with_history(path, true, cx)
+    }
+
+    pub fn save_automatic(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Result<()> {
+        self.save_with_history(path, false, cx)
+    }
+
+    fn save_with_history(
+        &mut self,
+        path: PathBuf,
+        force_version: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
         anyhow::ensure!(self.kind.is_text_editable(), "this document uses Save copy");
         let kind = DocumentKind::from_path(&path);
         anyhow::ensure!(kind.is_text_editable(), "choose a text file extension");
@@ -656,6 +704,9 @@ impl DocumentView {
             check_disk_version(&path, &self.saved_value)?;
         }
         let value = self.value(cx);
+        if self.version_history_setting && kind == DocumentKind::Markdown {
+            let _ = crate::history::record_previous_version(&path, &value, force_version);
+        }
         std::fs::write(&path, &value)?;
         if kind != self.kind {
             self.kind = kind;
@@ -1166,15 +1217,33 @@ impl DocumentView {
 
     fn render_editor(&self, cx: &App) -> impl IntoElement {
         let background = cx.theme().title_bar;
-        div().size_full().bg(background).pt_3().px_1().child(
-            Editor::new(&self.editor)
-                .h(relative(1.))
-                .text_size(px(14. * self.zoom))
-                .line_height(relative(1.55))
-                .p_0()
-                .border_0()
-                .bg(background),
-        )
+        let editor_state = self.editor.clone();
+        div()
+            .size_full()
+            .bg(background)
+            .pt_3()
+            .px_1()
+            .when(self.kind == DocumentKind::Markdown, |element| {
+                element.capture_action(move |action: &Enter, window, cx| {
+                    if crate::markdown_editing::continue_markdown_list(
+                        &editor_state,
+                        action,
+                        window,
+                        cx,
+                    ) {
+                        cx.stop_propagation();
+                    }
+                })
+            })
+            .child(
+                Editor::new(&self.editor)
+                    .h(relative(1.))
+                    .text_size(px(14. * self.zoom))
+                    .line_height(relative(1.55))
+                    .p_0()
+                    .border_0()
+                    .bg(background),
+            )
     }
 
     fn render_preview(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1544,6 +1613,10 @@ impl Render for DocumentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(pdf) = &self.pdf {
             return pdf.clone().into_any_element();
+        }
+        if self.typewriter_center_pending {
+            self.typewriter_center_pending = false;
+            cx.on_next_frame(window, |view, _, cx| view.center_typewriter_cursor(cx));
         }
         let viewport_width = window.viewport_size().width;
         let workspace_width = self

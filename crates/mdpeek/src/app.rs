@@ -60,6 +60,7 @@ actions!(
         CommandPalettePick,
         SnippetPicker,
         SnippetPick,
+        VersionPick,
         EditTable,
         GoToLine,
         DuplicateLines,
@@ -86,6 +87,7 @@ actions!(
         WorkspaceReplace,
         ToggleReading,
         ToggleTerminal,
+        ToggleTypewriter,
         OpenFolder,
         Save,
         SaveAs,
@@ -125,6 +127,7 @@ pub struct Mdpeek {
     workspace_search: Entity<CommandState>,
     command_palette: Entity<CommandState>,
     snippet_picker: Entity<CommandState>,
+    version_picker: Entity<CommandState>,
     search_results: Vec<SearchMatch>,
     reading_mode: bool,
     settings: AppSettings,
@@ -220,6 +223,15 @@ fn command_palette_entries() -> Vec<(&'static str, &'static str)> {
         ("Edit Markdown", ""),
         ("Split Markdown", ""),
         ("Preview Markdown", ""),
+        (
+            "Toggle typewriter scrolling",
+            if cfg!(target_os = "macos") {
+                "Ctrl+Cmd+T"
+            } else {
+                "Alt+Shift+T"
+            },
+        ),
+        ("Document version history", ""),
     ]
 }
 
@@ -268,6 +280,8 @@ enum SettingsToggle {
     WordWrap,
     Autosave,
     AutoUpdate,
+    Typewriter,
+    VersionHistory,
 }
 
 #[derive(Clone, Copy)]
@@ -377,6 +391,7 @@ impl Mdpeek {
             workspace_search: cx.new(|cx| CommandState::new(window, cx)),
             command_palette: cx.new(|cx| CommandState::new(window, cx)),
             snippet_picker: cx.new(|cx| CommandState::new(window, cx)),
+            version_picker: cx.new(|cx| CommandState::new(window, cx)),
             search_results: Vec::new(),
             reading_mode: false,
             settings: load_settings(),
@@ -1474,7 +1489,8 @@ impl Mdpeek {
             }) else {
                 continue;
             };
-            if let Err(error) = document.update(cx, |document, cx| document.save(path.clone(), cx))
+            if let Err(error) =
+                document.update(cx, |document, cx| document.save_automatic(path.clone(), cx))
             {
                 self.set_status(
                     format!("Autosave failed for {}: {error}", path.display()),
@@ -1503,10 +1519,19 @@ impl Mdpeek {
             SettingsToggle::AutoUpdate => {
                 self.settings.auto_update = !self.settings.auto_update;
             }
+            SettingsToggle::Typewriter => {
+                self.settings.typewriter_mode = !self.settings.typewriter_mode;
+            }
+            SettingsToggle::VersionHistory => {
+                self.settings.version_history = !self.settings.version_history;
+            }
         }
         if matches!(
             setting,
-            SettingsToggle::LineNumbers | SettingsToggle::WordWrap
+            SettingsToggle::LineNumbers
+                | SettingsToggle::WordWrap
+                | SettingsToggle::Typewriter
+                | SettingsToggle::VersionHistory
         ) {
             let documents = self.open_documents().cloned().collect::<Vec<_>>();
             for document in documents {
@@ -1523,6 +1548,16 @@ impl Mdpeek {
             self.check_for_updates(false, cx);
         }
         cx.refresh_windows();
+    }
+
+    fn toggle_typewriter_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_setting(SettingsToggle::Typewriter, window, cx);
+        let state = if self.settings.typewriter_mode {
+            "on"
+        } else {
+            "off"
+        };
+        self.set_status(format!("Typewriter scrolling {state}"), cx);
     }
 
     fn check_for_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
@@ -1610,6 +1645,8 @@ impl Mdpeek {
                     let line_owner = owner.clone();
                     let wrap_owner = owner.clone();
                     let autosave_owner = owner.clone();
+                    let typewriter_owner = owner.clone();
+                    let history_owner = owner.clone();
                     let theme_owner = owner.clone();
                     let auto_owner = owner.clone();
                     let update_owner = owner.clone();
@@ -1658,6 +1695,34 @@ impl Mdpeek {
                                                 _ = autosave_owner.update(cx, |this, cx| {
                                                     this.toggle_setting(
                                                         SettingsToggle::Autosave,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Checkbox::new("settings-typewriter")
+                                            .label("Typewriter scrolling while writing")
+                                            .checked(current_settings.typewriter_mode)
+                                            .on_click(move |_, window, cx| {
+                                                _ = typewriter_owner.update(cx, |this, cx| {
+                                                    this.toggle_setting(
+                                                        SettingsToggle::Typewriter,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Checkbox::new("settings-version-history")
+                                            .label("Keep local Markdown version history")
+                                            .checked(current_settings.version_history)
+                                            .on_click(move |_, window, cx| {
+                                                _ = history_owner.update(cx, |this, cx| {
+                                                    this.toggle_setting(
+                                                        SettingsToggle::VersionHistory,
                                                         window,
                                                         cx,
                                                     );
@@ -1742,7 +1807,7 @@ impl Mdpeek {
         let entries = command_palette_entries()
             .into_iter()
             .enumerate()
-            .filter(|(row, _)| markdown || !matches!(row, 14 | 51..=53))
+            .filter(|(row, _)| markdown || !matches!(row, 14 | 51..=53 | 55))
             .collect::<Vec<_>>();
         let owner = cx.weak_entity();
         let focus_on_mount = Rc::new(Cell::new(true));
@@ -1890,6 +1955,8 @@ impl Mdpeek {
                     self.focus_active(window, cx);
                 }
             }
+            54 => self.toggle_typewriter_mode(window, cx),
+            55 => self.open_version_history(window, cx),
             _ => {}
         }
     }
@@ -1954,6 +2021,127 @@ impl Mdpeek {
         };
         document.update(cx, |document, cx| document.insert_text(content, window, cx));
         self.set_status(format!("Inserted {label}"), cx);
+    }
+
+    fn open_version_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = self.active_document() else {
+            self.set_status("Open a document before using version history", cx);
+            return;
+        };
+        let (kind, path) =
+            document.read_with(cx, |document, _| (document.kind, document.path.clone()));
+        if kind != DocumentKind::Markdown {
+            self.set_status("Version history is available for Markdown documents", cx);
+            return;
+        }
+        let Some(path) = path else {
+            self.set_status("Save the document before using version history", cx);
+            return;
+        };
+        let versions = crate::history::list_versions(&path);
+        if versions.is_empty() {
+            self.set_status("No saved versions yet", cx);
+            return;
+        }
+
+        let command = self.version_picker.clone();
+        command.update(cx, |command, cx| {
+            command.set_query("", window, cx);
+            command.set_selected_index(Some(Default::default()), window, cx);
+        });
+        let owner = cx.weak_entity();
+        let focus_on_mount = Rc::new(Cell::new(true));
+        window.open_dialog(cx, move |dialog, _, _| {
+            let command = command.clone();
+            let owner = owner.clone();
+            let focus_on_mount = focus_on_mount.clone();
+            let versions = versions.clone();
+            dialog
+                .close_button(false)
+                .p_0()
+                .content(move |content, window, cx| {
+                    if focus_on_mount.replace(false) {
+                        let command = command.clone();
+                        window.defer(cx, move |window, cx| {
+                            command.read(cx).focus_handle(cx).focus(window, cx);
+                        });
+                    }
+                    let confirm_owner = owner.clone();
+                    let confirm_versions = versions.clone();
+                    content.child(
+                        Command::new(&command)
+                            .w(px(560.))
+                            .bordered(false)
+                            .rounded(cx.theme().radius_lg)
+                            .placeholder("Restore a saved version...")
+                            .items(versions.iter().map(|version| {
+                                CommandItem::new()
+                                    .label(crate::history::version_label(version))
+                                    .keywords([version.name.clone()])
+                                    .icon(IconName::Undo)
+                                    .action(Box::new(VersionPick))
+                            }))
+                            .on_confirm(move |index, window, cx| {
+                                let Some(version) = confirm_versions.get(index.row).cloned() else {
+                                    return;
+                                };
+                                let confirm_owner = confirm_owner.clone();
+                                window.close_dialog(cx);
+                                window.defer(cx, move |window, cx| {
+                                    _ = confirm_owner.update(cx, |this, cx| {
+                                        this.restore_version(version, window, cx);
+                                    });
+                                });
+                            }),
+                    )
+                })
+        });
+    }
+
+    fn restore_version(
+        &mut self,
+        version: crate::history::DocumentVersion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.active_document() else {
+            return;
+        };
+        let matches_document = document.read_with(cx, |document, _| {
+            document.kind == DocumentKind::Markdown
+                && document
+                    .path
+                    .as_ref()
+                    .is_some_and(|path| file_identity(path) == file_identity(&version.source_path))
+        });
+        if !matches_document {
+            self.set_status("Open the document that version belongs to", cx);
+            return;
+        }
+        let contents = match crate::history::read_version(&version) {
+            Ok(contents) => contents,
+            Err(error) => {
+                self.set_status(format!("Could not read version: {error}"), cx);
+                return;
+            }
+        };
+        let current = document.read(cx).value(cx);
+        let restore_point_failed =
+            crate::history::record_restore_point(&version.source_path, &current).is_err();
+        document.update(cx, |document, cx| {
+            let length = document.value(cx).len();
+            document.set_mode(ViewMode::Edit, cx);
+            document.replace_range(0..length, contents, window, cx);
+        });
+        self.focus_active(window, cx);
+        let mut message = format!(
+            "Restored version from {}; save to write it to disk",
+            crate::history::version_label(&version)
+        );
+        if restore_point_failed {
+            message.push_str("; current contents were not backed up");
+        }
+        self.set_status(message, cx);
     }
 
     fn apply_line_operation(
@@ -3803,6 +3991,9 @@ impl Render for Mdpeek {
             }))
             .on_action(cx.listener(|this, _: &ToggleReading, window, cx| {
                 this.toggle_reading(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTypewriter, window, cx| {
+                this.toggle_typewriter_mode(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| {
                 this.toggle_terminal(window, cx);
