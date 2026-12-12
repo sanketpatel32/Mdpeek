@@ -166,11 +166,9 @@ fn version_dir_in(root: &Path, source_path: &Path) -> PathBuf {
 
 fn source_key(path: &Path) -> String {
     let identity = file_identity(path);
-    let mut normalized = identity.to_string_lossy().replace('\\', "/");
+    let normalized = identity.to_string_lossy().replace('\\', "/");
     #[cfg(windows)]
-    {
-        normalized = normalized.to_lowercase();
-    }
+    let normalized = normalized.to_lowercase();
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for byte in normalized.as_bytes() {
         hash ^= u64::from(*byte);
