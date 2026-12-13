@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [4.0.0] - 2026-12-13
+## [4.0.1] - 2026-12-13
 
 - Markdown now fills the window by default. Switch widths from the view menu or keep a previously saved width.
 - Pin frequently used files to the sidebar and switch between Edit, Split and Preview from the header.
