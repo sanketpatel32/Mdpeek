@@ -2192,10 +2192,6 @@ impl Mdpeek {
 
     fn open_template_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let templates = crate::templates::list_templates();
-        if templates.is_empty() {
-            self.set_status("No templates yet · save a document as a template first", cx);
-            return;
-        }
         let command = self.templates_picker.clone();
         command.update(cx, |command, cx| {
             command.set_query("", window, cx);
@@ -2229,7 +2225,11 @@ impl Mdpeek {
                             .items(templates.iter().map(|template| {
                                 CommandItem::new()
                                     .label(template.name.clone())
-                                    .keywords([template.path.display().to_string()])
+                                    .keywords([template
+                                        .path
+                                        .as_ref()
+                                        .map(|path| path.display().to_string())
+                                        .unwrap_or_else(|| "starter template".into())])
                                     .icon(IconName::FileText)
                                     .action(Box::new(TemplatePick))
                             }))
@@ -2257,21 +2257,11 @@ impl Mdpeek {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let source = match std::fs::read_to_string(&template.path) {
-            Ok(source) => source,
-            Err(error) => {
-                self.set_status(
-                    format!(
-                        "Could not read template {}: {error}",
-                        template.path.display()
-                    ),
-                    cx,
-                );
-                return;
-            }
-        };
-        let content =
-            crate::templates::fill_placeholders(&source, &template.name, chrono::Local::now());
+        let content = crate::templates::fill_placeholders(
+            &template.source,
+            &template.name,
+            chrono::Local::now(),
+        );
         let document = cx.new(|cx| {
             let mut document = DocumentView::untitled_with(content, window, cx);
             document.set_mode(ViewMode::Edit, cx);

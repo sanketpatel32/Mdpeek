@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -7,6 +7,7 @@ const RECENT_LIMIT: usize = 20;
 
 use serde::{Deserialize, Serialize};
 
+use crate::document::ViewMode;
 use crate::terminal_panel::TerminalLayout;
 use crate::workspace::write_file_atomically;
 
@@ -21,6 +22,16 @@ pub struct SessionState {
     pub dark_mode: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DocumentPosition {
+    pub mode: ViewMode,
+    pub cursor: usize,
+    pub editor_scroll_y: f64,
+    pub preview_item: usize,
+    pub preview_offset_in_item: f32,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SpaceState {
@@ -30,6 +41,8 @@ pub struct SpaceState {
     pub root_dir: Option<PathBuf>,
     pub sidebar_visible: bool,
     pub terminal: TerminalLayout,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub document_positions: BTreeMap<String, DocumentPosition>,
 }
 
 impl Default for SpaceState {
@@ -41,12 +54,17 @@ impl Default for SpaceState {
             root_dir: None,
             sidebar_visible: true,
             terminal: TerminalLayout::default(),
+            document_positions: BTreeMap::new(),
         }
     }
 }
 
 pub fn file_identity(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+pub fn document_position_key(path: &Path) -> String {
+    file_identity(path).to_string_lossy().into_owned()
 }
 
 pub fn unique_existing_files(
@@ -268,6 +286,31 @@ mod tests {
         assert_eq!(
             json["other_spaces"][0]["terminal"]["tabs"][0]["second_active"],
             true
+        );
+    }
+
+    #[test]
+    fn document_positions_round_trip_and_default_for_legacy_sessions() {
+        let legacy: SpaceState = serde_json::from_str(r#"{"open_paths":["notes.md"]}"#).unwrap();
+        assert!(legacy.document_positions.is_empty());
+
+        let mut space = SpaceState::default();
+        space.document_positions.insert(
+            "notes.md".into(),
+            DocumentPosition {
+                mode: crate::document::ViewMode::Split,
+                cursor: 42,
+                editor_scroll_y: -240.5,
+                preview_item: 7,
+                preview_offset_in_item: 12.5,
+            },
+        );
+        let json = serde_json::to_value(&space).unwrap();
+        assert_eq!(json["document_positions"]["notes.md"]["mode"], "Split");
+        let decoded: SpaceState = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            decoded.document_positions["notes.md"],
+            space.document_positions["notes.md"]
         );
     }
 

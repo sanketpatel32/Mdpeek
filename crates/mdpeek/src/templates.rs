@@ -16,8 +16,9 @@ const EXTENSIONS: [&str; 3] = ["md", "markdown", "txt"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Template {
-    pub path: PathBuf,
+    pub path: Option<PathBuf>,
     pub name: String,
+    pub source: String,
 }
 
 pub fn templates_dir() -> PathBuf {
@@ -25,7 +26,41 @@ pub fn templates_dir() -> PathBuf {
 }
 
 pub fn list_templates() -> Vec<Template> {
-    list_templates_in(&templates_dir())
+    let mut templates = list_templates_in(&templates_dir());
+    let custom_names = templates
+        .iter()
+        .map(|template| template.name.to_lowercase())
+        .collect::<Vec<_>>();
+    templates.extend(starter_templates().filter(|starter| {
+        !custom_names
+            .iter()
+            .any(|name| name == &starter.name.to_lowercase())
+    }));
+    templates.sort_by_key(|template| template.name.to_lowercase());
+    templates
+}
+
+fn starter_templates() -> impl Iterator<Item = Template> {
+    [
+        (
+            "Daily note",
+            "# {{date:YYYY-MM-DD}}\n\n## Focus\n- [ ] \n\n## Notes\n\n\n## Tomorrow\n- [ ] \n",
+        ),
+        (
+            "Meeting notes",
+            "# {{title}}\n\n**Date:** {{date}}  \n**Time:** {{time}}\n\n## Attendees\n- \n\n## Notes\n\n\n## Actions\n- [ ] \n",
+        ),
+        (
+            "Project plan",
+            "# {{title}}\n\n## Goal\n\n\n## Milestones\n- [ ] \n\n## Risks\n\n\n## Next step\n\n",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, source)| Template {
+        path: None,
+        name: name.into(),
+        source: source.into(),
+    })
 }
 
 fn list_templates_in(dir: &Path) -> Vec<Template> {
@@ -44,7 +79,12 @@ fn list_templates_in(dir: &Path) -> Vec<Template> {
                 return None;
             }
             let name = path.file_stem()?.to_string_lossy().into_owned();
-            Some(Template { path, name })
+            let source = std::fs::read_to_string(&path).ok()?;
+            Some(Template {
+                path: Some(path),
+                name,
+                source,
+            })
         })
         .collect::<Vec<_>>();
     templates.sort_by_key(|template| template.name.to_lowercase());
@@ -194,6 +234,24 @@ mod tests {
         assert_eq!(template_file_name("daily.md"), "daily.md");
         assert_eq!(template_file_name(" a/b:c "), "a-b-c.md");
         assert_eq!(template_file_name("..."), "Template.md");
+    }
+
+    #[test]
+    fn starter_templates_are_ready_to_use() {
+        let templates = starter_templates().collect::<Vec<_>>();
+        assert_eq!(
+            templates
+                .iter()
+                .map(|template| template.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Daily note", "Meeting notes", "Project plan"]
+        );
+        assert!(templates.iter().all(|template| template.path.is_none()));
+        assert!(
+            templates
+                .iter()
+                .all(|template| template.source.contains("{{"))
+        );
     }
 
     #[test]
