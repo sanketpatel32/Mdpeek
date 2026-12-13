@@ -1,7 +1,4 @@
-use gpui_kit::component::{
-    input::InputEvent,
-    menu::{DropdownMenu as _, PopupMenuItem},
-};
+use gpui_kit::component::{input::InputEvent, menu::PopupMenuItem};
 
 use super::*;
 use crate::{
@@ -27,7 +24,7 @@ impl Default for LiveSpace {
         Self {
             name: SpaceState::default().name,
             root_dir: None,
-            sidebar_visible: true,
+            sidebar_visible: false,
             documents: Vec::new(),
             closed_paths: Vec::new(),
             active: 0,
@@ -228,6 +225,7 @@ impl Mdpeek {
                     .insert(this.active_space, OtherSpace::Live(previous));
                 this.active_space = this.other_spaces.len();
                 this.reading_mode = false;
+                this.focus_mode = false;
                 this.refresh_space(window, cx);
             } else {
                 this.space.name = name;
@@ -345,16 +343,19 @@ impl Mdpeek {
             .icon(IconName::LayoutDashboard)
             .accessibility_label(format!("Spaces, active: {}", self.space.name))
             .tooltip("Switch or manage Spaces")
-            .when(width >= px(680.), |button| {
-                button
-                    .child(
-                        div()
-                            .max_w(px(110.))
-                            .truncate()
-                            .child(self.space.name.clone()),
-                    )
-                    .child(IconName::ChevronDown)
-            })
+            .when(
+                width >= px(680.) && (self.space.sidebar_visible || !self.other_spaces.is_empty()),
+                |button| {
+                    button
+                        .child(
+                            div()
+                                .max_w(px(110.))
+                                .truncate()
+                                .child(self.space.name.clone()),
+                        )
+                        .child(IconName::ChevronDown)
+                },
+            )
             .dropdown_menu(move |menu, _, cx| {
                 let Some(app) = owner.upgrade() else {
                     return menu;
@@ -424,11 +425,12 @@ impl Mdpeek {
     }
 
     pub(super) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.space.terminal.visible && !self.reading_mode {
+        if self.space.terminal.visible && !self.distraction_free() {
             self.space.terminal.visible = false;
             self.focus_active(window, cx);
         } else {
             self.reading_mode = false;
+            self.focus_mode = false;
             if self.space.terminal.tabs.is_empty() {
                 self.new_terminal(window, cx);
                 return;

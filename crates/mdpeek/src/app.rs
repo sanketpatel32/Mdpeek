@@ -17,7 +17,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     list::ListItem,
-    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     notification::Notification,
     scroll::ScrollableElement,
     tab::{Tab, TabBar},
@@ -124,6 +124,7 @@ pub struct Mdpeek {
     tab_scroll: ScrollHandle,
     tab_layout: Option<(Pixels, usize, usize)>,
     visible_pdf: Option<Entity<crate::pdf_view::PdfView>>,
+    pinned_paths: Vec<PathBuf>,
     recent_paths: Vec<PathBuf>,
     restoring: bool,
     tree_state: Entity<TreeState>,
@@ -244,6 +245,7 @@ fn command_palette_entries() -> Vec<(&'static str, &'static str)> {
         ("Toggle focus mode", "Ctrl+Shift+Enter"),
         ("New from template", ""),
         ("Save as template", ""),
+        ("Pin or unpin current file", ""),
     ]
 }
 
@@ -317,42 +319,43 @@ fn apply_theme(mode: ThemeMode, cx: &mut App) {
         let dark = theme.is_dark();
         let color = |light, night| Hsla::from(rgb(if dark { night } else { light }));
 
-        theme.background = color(0xffffff, 0x191f29);
-        theme.foreground = color(0x1b2535, 0xe6ebf3);
-        theme.title_bar = color(0xf8fafc, 0x151a23);
-        theme.sidebar = color(0xf0f4f9, 0x10151e);
+        theme.background = color(0xffffff, 0x1c1d20);
+        theme.foreground = color(0x20232e, 0xebeef6);
+        theme.title_bar = color(0xf7f8fa, 0x232428);
+        theme.sidebar = color(0xf7f8fa, 0x17181b);
         theme.sidebar_foreground = theme.foreground;
         theme.popover = theme.title_bar;
         theme.popover_foreground = theme.foreground;
-        theme.border = color(0xd9e2ed, 0x303b4d);
-        theme.muted = color(0xeaf0f7, 0x232d3c);
-        theme.muted_foreground = color(0x536378, 0xa4b1c5);
+        theme.border = color(0xe9eaee, 0x303136);
+        theme.muted = color(0xeceff6, 0x292b34);
+        theme.muted_foreground = color(0x586178, 0xa8afc2);
         theme.accent = theme.muted;
         theme.accent_foreground = theme.foreground;
 
-        theme.primary = color(0x235da8, 0x99c1fa);
+        theme.primary = color(0x304fc5, 0xa5baff);
         theme.primary_foreground = color(0xffffff, 0x142036);
-        theme.primary_hover = color(0x1c4e90, 0xb0d1ff);
-        theme.primary_active = color(0x193f73, 0x85b2f1);
+        theme.primary_hover = color(0x263fae, 0xb0d1ff);
+        theme.primary_active = color(0x213687, 0x85b2f1);
         theme.button_primary = theme.primary;
         theme.button_primary_foreground = theme.primary_foreground;
         theme.button_primary_hover = theme.primary_hover;
         theme.button_primary_active = theme.primary_active;
         theme.ring = theme.primary;
         theme.link = theme.primary;
-        theme.list_active = color(0xdfecfc, 0x233956);
+        theme.list_active = color(0xe1e8ff, 0x293658);
         theme.list_active_border = color(0xc9dcf5, 0x38577e);
         theme.list_hover = theme.muted;
         theme.tab_foreground = theme.muted_foreground;
-        theme.tab_active_foreground = theme.primary;
+        theme.tab_active_foreground = theme.foreground;
         theme.radius = px(6.);
         theme.radius_lg = px(10.);
 
-        let editor_background = theme.title_bar;
+        let editor_background = theme.background;
         let editor_foreground = theme.foreground;
         let line_number = theme.muted_foreground;
-        let active_line = theme.muted;
+        let active_line = theme.title_bar;
         let editor = &mut Arc::make_mut(&mut theme.highlight_theme).style;
+        editor.syntax.title = editor.syntax.emphasis_strong;
         editor.editor_background = Some(editor_background);
         editor.editor_gutter_background = Some(editor_background);
         editor.editor_foreground = Some(editor_foreground);
@@ -390,6 +393,7 @@ impl Mdpeek {
             tab_scroll: ScrollHandle::new(),
             tab_layout: None,
             visible_pdf: None,
+            pinned_paths: unique_existing_files(session.pinned_paths).collect(),
             recent_paths: recent_files(
                 session
                     .recent_paths
@@ -476,6 +480,7 @@ impl Mdpeek {
                 .map(|space| space.snapshot(cx))
                 .collect(),
             active_space: self.active_space,
+            pinned_paths: self.pinned_paths.clone(),
             recent_paths: self.recent_paths.clone(),
             dark_mode: cx.theme().is_dark(),
         };
@@ -969,6 +974,10 @@ impl Mdpeek {
             return;
         };
         self.space.documents.remove(index);
+        if self.space.documents.is_empty() {
+            self.focus_mode = false;
+            self.reading_mode = false;
+        }
         if let Some(path) = document.read(cx).path.clone() {
             self.space.closed_paths.push(path);
         }
@@ -1560,6 +1569,7 @@ impl Mdpeek {
             }
         }
         match save_settings(&self.settings) {
+            Ok(()) if matches!(setting, SettingsToggle::PageWidth(_)) => self.clear_status(cx),
             Ok(()) => self.set_status("Settings saved", cx),
             Err(error) => self.set_status(format!("Could not save settings: {error}"), cx),
         }
@@ -2124,6 +2134,16 @@ impl Mdpeek {
             58 => self.toggle_focus_mode(window, cx),
             59 => self.open_template_picker(window, cx),
             60 => self.save_active_as_template(window, cx),
+            61 => {
+                if let Some(path) = self
+                    .active_document()
+                    .and_then(|doc| doc.read(cx).path.clone())
+                {
+                    self.toggle_pin(path, window, cx);
+                } else {
+                    self.set_status("Save the file before pinning it", cx);
+                }
+            }
             _ => {}
         }
     }
@@ -3294,6 +3314,9 @@ impl Mdpeek {
     }
 
     fn toggle_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.space.documents.is_empty() {
+            return;
+        }
         self.reading_mode = !self.reading_mode;
         if self.reading_mode {
             self.focus_mode = false;
@@ -3306,15 +3329,15 @@ impl Mdpeek {
     }
 
     fn toggle_focus_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.space.documents.is_empty() {
+            return;
+        }
         self.focus_mode = !self.focus_mode;
         if self.focus_mode {
             self.reading_mode = false;
-            self.set_status("Focus mode · Esc to exit", cx);
-        } else {
-            self.set_status("Focus mode off", cx);
         }
+        self.clear_status(cx);
         self.focus_active(window, cx);
-        cx.notify();
     }
 
     fn open_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3428,125 +3451,272 @@ impl Mdpeek {
         });
     }
 
+    pub(crate) fn distraction_free(&self) -> bool {
+        self.reading_mode || self.focus_mode
+    }
+
+    fn toggle_pin(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let identity = file_identity(&path);
+        if let Some(index) = self
+            .pinned_paths
+            .iter()
+            .position(|p| p == &path || file_identity(p) == identity)
+        {
+            self.pinned_paths.remove(index);
+        } else {
+            self.pinned_paths.insert(0, path);
+            self.space.sidebar_visible = true;
+        }
+        self.persist(cx);
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn format_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+        use crate::editor_format::FormatOperation::*;
+        use gpui_kit::assets::IconName as Glyph;
+        let formats = [
+            ("Bold", Glyph::Bold, Bold),
+            ("Italic", Glyph::Italic, Italic),
+            ("Strikethrough", Glyph::Strikethrough, Strikethrough),
+            ("Inline code", Glyph::Code, InlineCode),
+            ("Insert link", Glyph::Link, Link),
+            ("Task list", Glyph::SquareCheck, TaskList),
+            ("Bulleted list", Glyph::List, BulletList),
+            ("Numbered list", Glyph::ListOrdered, OrderedList),
+            ("Blockquote", Glyph::Quote, Quote),
+            ("Insert table", Glyph::Table, Table),
+            ("Code block", Glyph::SquareCode, CodeBlock),
+            ("Horizontal rule", Glyph::Minus, HorizontalRule),
+        ];
+
+        let owner = cx.weak_entity();
+        Button::new("format")
+            .ghost()
+            .small()
+            .label("Aa")
+            .tooltip("Format Markdown")
+            .accessibility_label("Format Markdown")
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.scrollable(true);
+                for (label, icon, operation) in formats.iter().cloned() {
+                    let owner = owner.clone();
+                    menu = menu.item(PopupMenuItem::new(label).icon(icon).on_click(
+                        move |_, window, cx| {
+                            _ = owner.update(cx, |app, cx| {
+                                app.apply_markdown_format(operation, window, cx)
+                            });
+                        },
+                    ));
+                }
+                menu.separator()
+                    .menu("Insert snippet", Box::new(SnippetPicker))
+            })
+    }
+
+    fn view_menu(&self, current: ViewMode, cx: &Context<Self>) -> impl IntoElement {
+        let owner = cx.weak_entity();
+        let width = self.settings.page_width;
+        Button::new("document-view")
+            .ghost()
+            .small()
+            .label(current.label())
+            .child(IconName::ChevronDown)
+            .tooltip("View, page width and zoom")
+            .accessibility_label("Document view")
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.scrollable(true);
+                for mode in [ViewMode::Edit, ViewMode::Split, ViewMode::Preview] {
+                    let owner = owner.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(mode.label())
+                            .checked(current == mode)
+                            .on_click(move |_, window, cx| {
+                                _ = owner.update(cx, |app, cx| {
+                                    if let Some(doc) = app.active_document() {
+                                        doc.update(cx, |doc, cx| doc.set_mode(mode, cx));
+                                        app.focus_active(window, cx);
+                                        app.persist(cx);
+                                    }
+                                });
+                            }),
+                    );
+                }
+                menu = menu.separator().label("Page width");
+                for option in PageWidth::ALL {
+                    let owner = owner.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(option.label())
+                            .checked(width == option)
+                            .on_click(move |_, window, cx| {
+                                _ = owner.update(cx, |app, cx| {
+                                    app.toggle_setting(
+                                        SettingsToggle::PageWidth(option),
+                                        window,
+                                        cx,
+                                    );
+                                    app.focus_active(window, cx);
+                                });
+                            }),
+                    );
+                }
+                menu.separator()
+                    .menu("Zoom in", Box::new(ZoomIn))
+                    .menu("Zoom out", Box::new(ZoomOut))
+                    .menu("Reset zoom", Box::new(ZoomReset))
+                    .separator()
+                    .menu("Focus mode", Box::new(ToggleFocus))
+                    .menu("Reading mode", Box::new(ToggleReading))
+            })
+    }
+
+    fn workspace_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+        let owner = cx.weak_entity();
+        let file = self
+            .active_document()
+            .and_then(|doc| doc.read(cx).path.clone());
+        let pinned = file
+            .as_ref()
+            .is_some_and(|path| self.pinned_paths.contains(path));
+        let dark = cx.theme().is_dark();
+        Button::new("workspace-commands")
+            .ghost()
+            .small()
+            .icon(IconName::Ellipsis)
+            .accessibility_label("More actions")
+            .tooltip("More actions")
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu
+                    .scrollable(true)
+                    .menu("Command palette", Box::new(CommandPalette))
+                    .separator()
+                    .menu("New note", Box::new(NewTab))
+                    .menu("Open file", Box::new(OpenFile))
+                    .menu("Open folder", Box::new(OpenFolder))
+                    .menu("Quick open", Box::new(QuickOpen));
+                if let Some(path) = file.clone() {
+                    let pin = owner.clone();
+                    let copy = owner.clone();
+                    menu = menu
+                        .separator()
+                        .item(
+                            PopupMenuItem::new(if pinned {
+                                "Unpin file"
+                            } else {
+                                "Pin to sidebar"
+                            })
+                            .on_click(move |_, window, cx| {
+                                _ = pin
+                                    .update(cx, |app, cx| app.toggle_pin(path.clone(), window, cx));
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::new("Copy file path").on_click(move |_, _, cx| {
+                                _ = copy.update(cx, |app, cx| app.copy_file_path(cx));
+                            }),
+                        );
+                }
+                menu.separator()
+                    .menu("Terminal", Box::new(ToggleTerminal))
+                    .menu(
+                        if dark { "Light theme" } else { "Dark theme" },
+                        Box::new(ToggleTheme),
+                    )
+                    .menu("Settings", Box::new(OpenSettings))
+            })
+    }
+
     fn render_header(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let dark = theme.is_dark();
-        let active_bg = theme.list_active;
-        let active_fg = theme.primary;
+        let active = self.active_document();
+        let markdown = active
+            .as_ref()
+            .map(|doc| doc.read(cx))
+            .filter(|doc| doc.kind == DocumentKind::Markdown);
+        let mode = markdown.map(|doc| doc.mode());
+        let stats = markdown
+            .filter(|_| width >= px(840.))
+            .map(|doc| doc.reading_details(cx));
         let update_version = self
             .ready_update
             .as_ref()
             .map(|update| update.version.clone());
         h_flex()
             .w_full()
-            .h_9()
+            .h_11()
             .flex_none()
             .gap_1()
             .px_2()
-            .when(self.space.documents.is_empty(), |bar| {
-                bar.border_b_1().border_color(theme.border)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .text_color(cx.theme().muted_foreground)
+            .child(
+                Button::new("workspace-explorer")
+                    .ghost()
+                    .small()
+                    .selected(self.space.sidebar_visible)
+                    .toggled(self.space.sidebar_visible)
+                    .icon(IconName::PanelLeft)
+                    .accessibility_label("Toggle sidebar")
+                    .tooltip("Toggle sidebar")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_sidebar(cx);
+                        this.focus_active(window, cx);
+                    })),
+            )
+            .when(width >= px(560.) || self.space.sidebar_visible, |bar| {
+                bar.child(self.render_spaces(width, cx))
             })
-            .bg(theme.title_bar)
-            .child(self.render_spaces(width, cx))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
                     .when(!self.space.documents.is_empty(), |slot| {
                         slot.child(self.render_tab_bar(width, cx))
                     }),
             )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .when_some(update_version, |bar, version| {
-                        bar.child(
-                            Button::new("workspace-update")
-                                .primary()
-                                .xsmall()
-                                .icon(IconName::ArrowUp)
-                                .label(format!("Update {version}"))
-                                .accessibility_label(format!("Install mdpeek {version}"))
-                                .tooltip(format!("Install mdpeek {version} and restart"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_update_dialog(window, cx)
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new("workspace-quick-open")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Search)
-                            .accessibility_label("Quick Open")
-                            .tooltip("Quick Open (Ctrl+P)")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_quick_open(window, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("workspace-explorer")
-                            .ghost()
-                            .xsmall()
-                            .selected(self.space.sidebar_visible)
-                            .toggled(self.space.sidebar_visible)
-                            .icon(IconName::PanelLeft)
-                            .when(self.space.sidebar_visible, |button| {
-                                button.bg(active_bg).text_color(active_fg)
-                            })
-                            .accessibility_label("Toggle explorer")
-                            .tooltip("Toggle explorer (Ctrl+B)")
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-                    )
-                    .when(width >= px(600.), |bar| {
-                        bar.child(
-                            Button::new("workspace-theme")
-                                .ghost()
-                                .xsmall()
-                                .icon(if dark { IconName::Sun } else { IconName::Moon })
-                                .accessibility_label("Toggle theme")
-                                .tooltip(if dark {
-                                    "Switch to light theme"
-                                } else {
-                                    "Switch to dark theme"
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
-                        )
-                        .child(
-                            Button::new("workspace-terminal")
-                                .ghost()
-                                .xsmall()
-                                .selected(self.space.terminal.visible)
-                                .toggled(self.space.terminal.visible)
-                                .icon(IconName::SquareTerminal)
-                                .accessibility_label("Toggle terminal")
-                                .tooltip("Toggle terminal (Ctrl+Shift+Backtick)")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_terminal(window, cx)
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new("workspace-commands")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Ellipsis)
-                            .accessibility_label("Command palette")
-                            .tooltip("Command palette (Ctrl+Alt+P)")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_command_palette(window, cx)
-                            })),
-                    ),
-            )
+            .when_some(update_version, |bar, version| {
+                bar.child(
+                    Button::new("workspace-update")
+                        .primary()
+                        .xsmall()
+                        .icon(IconName::ArrowUp)
+                        .when(width >= px(680.), |b| b.label(format!("Update {version}")))
+                        .accessibility_label(format!("Install MDpeek {version}"))
+                        .tooltip("Install update")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_update_dialog(window, cx)),
+                        ),
+                )
+            })
+            .when_some(stats, |bar, (words, details)| {
+                bar.child(
+                    div()
+                        .id("document-stats")
+                        .text_xs()
+                        .px_2()
+                        .child(words)
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(details.clone())
+                                .build(window, cx)
+                        }),
+                )
+            })
+            .when(mode.is_some_and(|m| m != ViewMode::Preview), |bar| {
+                bar.child(self.format_menu(cx))
+            })
+            .when_some(mode, |bar, current| bar.child(self.view_menu(current, cx)))
+            .child(self.workspace_menu(cx))
     }
 
     fn render_tab_bar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let warning = cx.theme().warning;
         let tabs = TabBar::new("documents")
             .w_full()
-            .underline()
+            .pill()
             .small()
-            .menu(true)
+            .menu(self.space.documents.len() > 1)
             .max_width((width - px(190.)).clamp(px(78.), px(196.)))
             .track_scroll(&self.tab_scroll)
             .selected_index(self.space.active)
@@ -3635,6 +3805,19 @@ impl Mdpeek {
         cx: &App,
     ) -> PopupMenu {
         let document = self.space.documents[index].clone();
+        if let Some(path) = document.read(cx).path.clone() {
+            let app = owner.clone();
+            let label = if self.pinned_paths.contains(&path) {
+                "Unpin file"
+            } else {
+                "Pin to sidebar"
+            };
+            menu = menu
+                .item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    _ = app.update(cx, |app, cx| app.toggle_pin(path.clone(), window, cx));
+                }))
+                .separator();
+        }
         if document.read(cx).kind == DocumentKind::Markdown {
             let current = document.read(cx).mode();
             for mode in [ViewMode::Edit, ViewMode::Split, ViewMode::Preview] {
@@ -3669,10 +3852,6 @@ impl Mdpeek {
         )
     }
 
-    fn workspace_inset(width: Pixels) -> Pixels {
-        if width < px(520.) { px(6.) } else { px(12.) }
-    }
-
     fn sidebar_width(width: Pixels) -> Pixels {
         (width * 0.27).clamp(px(104.), px(224.))
     }
@@ -3686,7 +3865,7 @@ impl Mdpeek {
         } else {
             px(0.)
         };
-        width - sidebar - Self::workspace_inset(width) * 2.
+        width - sidebar
     }
 
     fn render_sidebar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3716,7 +3895,11 @@ impl Mdpeek {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(cx.theme().muted_foreground)
-                            .child("Explorer"),
+                            .child(if self.pinned_paths.is_empty() {
+                                "Explorer"
+                            } else {
+                                "Pinned"
+                            }),
                     )
                     .child(
                         Button::new("open-folder")
@@ -3730,6 +3913,56 @@ impl Mdpeek {
                             })),
                     ),
             )
+            .when(!self.pinned_paths.is_empty(), |sidebar| {
+                sidebar.child(
+                    v_flex()
+                        .h(px(28. * self.pinned_paths.len() as f32 + 8.))
+                        .max_h(relative(0.28))
+                        .flex_none()
+                        .overflow_y_scrollbar()
+                        .px_2()
+                        .pb_2()
+                        .children(self.pinned_paths.iter().cloned().enumerate().map(
+                            |(index, path)| {
+                                let remove = path.clone();
+                                let name = path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned();
+                                h_flex()
+                                    .flex_none()
+                                    .child(
+                                        Button::new(("pinned", index))
+                                            .ghost()
+                                            .h_7()
+                                            .small()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .justify_start()
+                                            .tooltip(path.display().to_string())
+                                            .accessibility_label(name.clone())
+                                            .child(div().w_full().min_w_0().truncate().child(name))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_path(path.clone(), window, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(("unpin", index))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(gpui_kit::assets::IconName::Pin)
+                                            .text_color(cx.theme().primary)
+                                            .tooltip("Unpin file")
+                                            .accessibility_label("Unpin file")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.toggle_pin(remove.clone(), window, cx)
+                                            })),
+                                    )
+                            },
+                        )),
+                )
+            })
             .map(|sidebar| match title {
                 Some(title) => sidebar
                     .child(
@@ -3756,14 +3989,18 @@ impl Mdpeek {
                             .overflow_hidden()
                             .child(self.render_file_tree(cx)),
                     ),
-                None => sidebar.child(
-                    div()
-                        .flex_1()
-                        .px_3()
-                        .pt_2()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("No folder open"),
+                None => sidebar.when(
+                    self.pinned_paths.is_empty() && self.active_document().is_none(),
+                    |sidebar| {
+                        sidebar.child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Open a folder or pin a file to keep it here."),
+                        )
+                    },
                 ),
             })
             .child(self.render_outline(cx))
@@ -3835,54 +4072,72 @@ impl Mdpeek {
         if active.kind != DocumentKind::Markdown {
             return div().into_any_element();
         }
-        let headings = active.headings(cx);
-        if headings.is_empty() {
+        let outline = active.outline(cx);
+        if outline.headings.is_empty() && outline.tasks.is_empty() {
             return div().into_any_element();
         }
         v_flex()
             .w_full()
-            .max_h(relative(0.45))
-            .flex_none()
+            .when(self.space.root_dir.is_some(), |outline| {
+                outline.flex_none().max_h(relative(0.45))
+            })
+            .when(self.space.root_dir.is_none(), |outline| {
+                outline.flex_1().min_h_0()
+            })
             .overflow_hidden()
             .pt_1()
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Outline"),
-            )
             .child(
                 v_flex()
                     .flex_1()
                     .overflow_y_scrollbar()
                     .px_2()
                     .pb_2()
-                    .children(headings.iter().map(|heading| {
-                        let document = document.clone();
-                        let title = heading.title.clone();
-                        let source = heading.source.clone();
-                        Button::new(("outline-heading", source.start))
-                            .ghost()
-                            .small()
-                            .w_full()
-                            .justify_start()
-                            .h_7()
-                            .pl(px(8. + (heading.level.saturating_sub(1) as f32 * 10.)))
-                            .tooltip(title.clone())
-                            .accessibility_label(title.clone())
-                            .child(div().w_full().min_w_0().truncate().child(title))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                document.update(cx, |document, cx| {
-                                    document.reveal_heading(source.clone(), window, cx);
-                                });
-                                this.focus_active(window, cx);
-                            }))
-                    })),
+                    .children(
+                        [
+                            ("Outline", &outline.headings),
+                            ("Open tasks", &outline.tasks),
+                        ]
+                        .into_iter()
+                        .filter(|(_, entries)| !entries.is_empty())
+                        .map(|(label, entries)| {
+                            v_flex()
+                                .flex_none()
+                                .child(
+                                    h_flex()
+                                        .px_1()
+                                        .py_2()
+                                        .justify_between()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(label)
+                                        .child(entries.len().to_string()),
+                                )
+                                .children(entries.iter().map(|heading| {
+                                    let document = document.clone();
+                                    let title = heading.title.clone();
+                                    let source = heading.source.clone();
+                                    Button::new(("outline-heading", source.start))
+                                        .ghost()
+                                        .small()
+                                        .w_full()
+                                        .justify_start()
+                                        .h_7()
+                                        .pl(px(8. + (heading.level.saturating_sub(1) as f32 * 10.)))
+                                        .tooltip(title.clone())
+                                        .accessibility_label(title.clone())
+                                        .child(div().w_full().min_w_0().truncate().child(title))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            document.update(cx, |document, cx| {
+                                                document.reveal_heading(source.clone(), window, cx);
+                                            });
+                                            this.focus_active(window, cx);
+                                        }))
+                                }))
+                        }),
+                    ),
             )
             .into_any_element()
     }
@@ -3917,24 +4172,23 @@ impl Mdpeek {
             .size_full()
             .overflow_y_scrollbar()
             .px(if width < px(560.) { px(16.) } else { px(32.) })
-            .py(if width < px(560.) { px(28.) } else { px(64.) })
+            .py(if width < px(560.) { px(36.) } else { px(92.) })
             .child(
                 v_flex()
                     .mx_auto()
                     .w_full()
-                    .max_w(px(500.))
+                    .max_w(px(680.))
                     .gap_6()
                     .child(
-                        v_flex()
-                            .items_start()
-                            .gap_4()
-                            .child(img(LOGO.clone()).size(px(44.)).flex_none())
+                        h_flex()
+                            .gap_3()
+                            .child(img(LOGO.clone()).size(px(42.)).flex_none())
                             .child(
                                 div()
                                     .text_size(if width < px(560.) { px(24.) } else { px(32.) })
                                     .line_height(relative(1.2))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Start reading or writing"),
+                                    .child("MDpeek"),
                             ),
                     )
                     .child(
@@ -3956,10 +4210,29 @@ impl Mdpeek {
                                     .outline()
                                     .h_9()
                                     .icon(IconName::Plus)
-                                    .label("New document")
+                                    .label("New note")
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.new_tab(window, cx)),
                                     ),
+                            )
+                            .child(
+                                Button::new("welcome-folder")
+                                    .outline()
+                                    .h_9()
+                                    .icon(IconName::Folder)
+                                    .label("Open folder")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_folder_action(window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("welcome-template")
+                                    .ghost()
+                                    .h_9()
+                                    .label("From template")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_template_picker(window, cx)
+                                    })),
                             ),
                     )
                     .child(
@@ -4045,18 +4318,30 @@ impl Mdpeek {
 
     fn render_status_message(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let message = self.status_message.clone().unwrap_or_default();
-        div()
+        h_flex()
             .w_full()
-            .px_3()
+            .pl_3()
+            .pr_1()
             .py_1()
             .flex_none()
             .text_xs()
-            .truncate()
             .border_t_1()
             .border_color(cx.theme().border)
             .text_color(cx.theme().muted_foreground)
             .bg(cx.theme().title_bar)
-            .child(message)
+            .child(div().flex_1().min_w_0().truncate().child(message))
+            .child(
+                Button::new("dismiss-status")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Close)
+                    .tooltip("Dismiss")
+                    .accessibility_label("Dismiss message")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.clear_status(cx);
+                        this.focus_active(window, cx);
+                    })),
+            )
     }
 }
 
@@ -4201,7 +4486,6 @@ impl Render for Mdpeek {
                 }
             });
         }
-        let inset = Self::workspace_inset(width);
         let workspace_width = self.workspace_width(width);
         let bare = self.reading_mode || self.focus_mode;
         let tab_layout = (width, self.space.active, self.space.documents.len());
@@ -4214,7 +4498,7 @@ impl Render for Mdpeek {
             .key_context("Mdpeek")
             .track_focus(&self.focus_handle)
             .when(self.focus_mode, |this| {
-                this.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
                         this.toggle_focus_mode(window, cx);
                         cx.stop_propagation();
@@ -4465,9 +4749,6 @@ impl Render for Mdpeek {
                             .min_w_0()
                             .min_h_0()
                             .h_full()
-                            .when(!bare && active_document.is_none(), |workspace| {
-                                workspace.p(inset)
-                            })
                             .child(
                                 div()
                                     .w_full()
@@ -4475,12 +4756,6 @@ impl Render for Mdpeek {
                                     .min_h_0()
                                     .overflow_hidden()
                                     .bg(cx.theme().background)
-                                    .when(!bare && active_document.is_none(), |surface| {
-                                        surface
-                                            .rounded(cx.theme().radius_lg)
-                                            .border_1()
-                                            .border_color(cx.theme().border)
-                                    })
                                     .map(|surface| match active_document {
                                         Some(document) => surface.child(document),
                                         None => surface

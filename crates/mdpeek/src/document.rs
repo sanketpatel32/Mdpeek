@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     cell::OnceCell,
     io::Read as _,
     ops::Range,
@@ -134,22 +135,90 @@ impl ViewMode {
     }
 }
 
-pub struct MarkdownHeading {
+struct DocumentStats {
+    words: usize,
+    lines: usize,
+    chars: usize,
+    paragraphs: usize,
+}
+
+impl DocumentStats {
+    fn count(value: &str) -> Self {
+        let mut lines = 0;
+        let mut paragraphs = 0;
+        let mut blank = true;
+        for line in value.lines() {
+            lines += 1;
+            let empty = line.trim().is_empty();
+            if blank && !empty {
+                paragraphs += 1;
+            }
+            blank = empty;
+        }
+        Self {
+            words: value.split_whitespace().count(),
+            lines,
+            chars: value.chars().count(),
+            paragraphs,
+        }
+    }
+}
+
+pub struct OutlineEntry {
     pub level: u8,
     pub title: String,
     pub source: Range<usize>,
 }
 
-fn markdown_headings(kind: DocumentKind, source: &str) -> Vec<MarkdownHeading> {
+#[derive(Default)]
+pub struct Outline {
+    pub headings: Vec<OutlineEntry>,
+    pub tasks: Vec<OutlineEntry>,
+}
+
+fn collect_open_tasks(node: &Node, tasks: &mut Vec<OutlineEntry>) {
+    if let Node::ListItem(item) = node
+        && item.checked == Some(false)
+        && let Some(first) = item.children.first()
+        && let Some(position) = first.position()
+    {
+        let title = first
+            .to_string()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        tasks.push(OutlineEntry {
+            level: 1,
+            title: if title.is_empty() {
+                "Untitled task".into()
+            } else {
+                title
+            },
+            source: position.start.offset..position.end.offset,
+        });
+    }
+    if let Some(children) = node.children() {
+        for child in children {
+            collect_open_tasks(child, tasks);
+        }
+    }
+}
+
+fn markdown_outline(kind: DocumentKind, source: &str) -> Outline {
     if kind != DocumentKind::Markdown {
-        return Vec::new();
+        return Outline::default();
     }
     let mut options = ParseOptions::gfm();
     options.constructs.frontmatter = true;
     let Ok(Node::Root(root)) = to_mdast(source, &options) else {
-        return Vec::new();
+        return Outline::default();
     };
-    root.children
+    let mut tasks = Vec::new();
+    for child in &root.children {
+        collect_open_tasks(child, &mut tasks);
+    }
+    let headings = root
+        .children
         .into_iter()
         .filter_map(|node| {
             let Node::Heading(heading) = &node else {
@@ -161,13 +230,14 @@ fn markdown_headings(kind: DocumentKind, source: &str) -> Vec<MarkdownHeading> {
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
-            (!title.is_empty()).then_some(MarkdownHeading {
+            (!title.is_empty()).then_some(OutlineEntry {
                 level: heading.depth,
                 title,
                 source: position.start.offset..position.end.offset,
             })
         })
-        .collect()
+        .collect();
+    Outline { headings, tasks }
 }
 
 pub struct DocumentView {
@@ -175,7 +245,8 @@ pub struct DocumentView {
     pub kind: DocumentKind,
     editor: Entity<EditorState>,
     preview: Entity<TextViewState>,
-    headings: OnceCell<Vec<MarkdownHeading>>,
+    outline: OnceCell<Outline>,
+    stats: OnceCell<DocumentStats>,
     mode: ViewMode,
     saved_value: String,
     dirty: bool,
@@ -217,15 +288,15 @@ impl DocumentView {
             let mut state = EditorState::new(window, cx)
                 .language(language)
                 .line_number(true)
-                .indent_guides(true)
-                .folding(true)
+                .indent_guides(kind != DocumentKind::Markdown)
+                .folding(kind != DocumentKind::Markdown)
                 .tab_size(TabSize {
                     tab_size: 2,
                     ..Default::default()
                 })
                 .searchable(true)
                 .placeholder(if kind == DocumentKind::Markdown {
-                    "Write Markdown…"
+                    "Start writing or type / to insert a block"
                 } else {
                     ""
                 })
@@ -237,11 +308,11 @@ impl DocumentView {
             state
         });
         let preview_source = renderable_source(kind, &content);
-        let preview = cx.new(|cx| TextViewState::markdown(preview_source.as_str(), cx));
+        let preview = cx.new(|cx| TextViewState::markdown(preview_source.as_ref(), cx));
         let mut subscriptions = vec![cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                let value = this.editor.read(cx).value().to_string();
-                this.dirty = value != this.saved_value;
+                let value = this.editor.read(cx).value();
+                this.dirty = value.as_ref() != this.saved_value;
                 this.refresh_preview(&value, cx);
                 if this.typewriter_enabled {
                     this.typewriter_center_pending = true;
@@ -287,7 +358,8 @@ impl DocumentView {
                 | DocumentKind::Pdf => ViewMode::Preview,
                 _ => ViewMode::Edit,
             },
-            headings: OnceCell::new(),
+            outline: OnceCell::new(),
+            stats: OnceCell::new(),
             saved_value: content,
             dirty: false,
             pdf,
@@ -410,9 +482,9 @@ impl DocumentView {
         cx.notify();
     }
 
-    pub fn headings(&self, cx: &App) -> &[MarkdownHeading] {
-        self.headings
-            .get_or_init(|| markdown_headings(self.kind, &self.value(cx)))
+    pub fn outline(&self, cx: &App) -> &Outline {
+        self.outline
+            .get_or_init(|| markdown_outline(self.kind, self.editor.read(cx).value().as_ref()))
     }
 
     pub fn reveal_heading(
@@ -450,7 +522,8 @@ impl DocumentView {
     }
 
     fn refresh_preview(&mut self, value: &str, cx: &mut Context<Self>) {
-        self.headings.take();
+        self.outline.take();
+        self.stats.take();
         let preview_source = renderable_source(self.kind, value);
         self.preview
             .update(cx, |preview, cx| preview.set_text(&preview_source, cx));
@@ -625,6 +698,10 @@ impl DocumentView {
         self.page_width = settings.page_width;
         self.editor.update(cx, |editor, cx| {
             editor.set_line_number(settings.editor_line_numbers, window, cx);
+            if self.kind == DocumentKind::Markdown {
+                editor.set_folding(settings.editor_line_numbers, window, cx);
+                editor.set_indent_guides(settings.editor_line_numbers, window, cx);
+            }
             editor.set_soft_wrap(settings.editor_word_wrap, window, cx);
         });
         if typewriter_enabled && !was_enabled {
@@ -971,23 +1048,6 @@ impl DocumentView {
         self.focus_editor(window, cx);
     }
 
-    fn format_button(
-        id: &'static str,
-        label: &'static str,
-        tooltip: &'static str,
-        operation: FormatOperation,
-        cx: &mut Context<Self>,
-    ) -> Button {
-        Button::new(id)
-            .ghost()
-            .xsmall()
-            .label(label)
-            .tooltip(tooltip)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.apply_formatting(operation, window, cx);
-            }))
-    }
-
     fn reveal_fragment(&mut self, fragment: &str, window: &mut Window, cx: &mut Context<Self>) {
         let fragment = percent_decode(fragment);
         let source = self.editor.read(cx).value().to_string();
@@ -1000,162 +1060,67 @@ impl DocumentView {
         self.reveal_heading(heading.start..heading.end, window, cx);
     }
 
-    fn render_document_tools(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .gap_1()
-            .items_center()
-            .flex_wrap()
-            .when(
-                self.kind == DocumentKind::Markdown && self.mode != ViewMode::Preview,
-                |this| {
-                    this.child(Self::format_button(
-                        "fmt-bold",
-                        "B",
-                        "Bold",
-                        FormatOperation::Bold,
-                        cx,
-                    ))
-                    .child(Self::format_button(
-                        "fmt-italic",
-                        "I",
-                        "Italic",
-                        FormatOperation::Italic,
-                        cx,
-                    ))
-                    .child(Self::format_button(
-                        "fmt-strike",
-                        "S",
-                        "Strikethrough",
-                        FormatOperation::Strikethrough,
-                        cx,
-                    ))
-                    .child(Self::format_button(
-                        "fmt-code",
-                        "<>",
-                        "Inline code",
-                        FormatOperation::InlineCode,
-                        cx,
-                    ))
-                    .child(Self::format_button(
-                        "fmt-link",
-                        "Link",
-                        "Insert link",
-                        FormatOperation::Link,
-                        cx,
-                    ))
-                    .child(Self::format_button(
-                        "fmt-ul",
-                        "• List",
-                        "Bulleted list",
-                        FormatOperation::BulletList,
-                        cx,
-                    ))
-                    .child(Self::format_button(
-                        "fmt-table",
-                        "Table",
-                        "Insert table",
-                        FormatOperation::Table,
-                        cx,
-                    ))
-                    .when(!compact, |this| {
-                        this.child(Self::format_button(
-                            "fmt-ol",
-                            "1. List",
-                            "Numbered list",
-                            FormatOperation::OrderedList,
-                            cx,
-                        ))
-                        .child(Self::format_button(
-                            "fmt-task",
-                            "Task",
-                            "Task list",
-                            FormatOperation::TaskList,
-                            cx,
-                        ))
-                        .child(Self::format_button(
-                            "fmt-quote",
-                            "Quote",
-                            "Blockquote",
-                            FormatOperation::Quote,
-                            cx,
-                        ))
-                        .child(Self::format_button(
-                            "fmt-fence",
-                            "{ }",
-                            "Code block",
-                            FormatOperation::CodeBlock,
-                            cx,
-                        ))
-                        .child(Self::format_button(
-                            "fmt-hr",
-                            "HR",
-                            "Horizontal rule",
-                            FormatOperation::HorizontalRule,
-                            cx,
-                        ))
-                    })
-                },
-            )
-            .when(
-                self.kind == DocumentKind::Image && !self.is_svg_image(),
-                |this| {
-                    this.child(
-                        Button::new("annotate")
-                            .ghost()
-                            .xsmall()
-                            .label(if self.annotation_enabled {
-                                "Annotating"
-                            } else {
-                                "Annotate"
-                            })
-                            .tooltip("Toggle freehand image annotation")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.annotation_enabled = !this.annotation_enabled;
-                                this.current_annotation = None;
-                                cx.notify();
-                            })),
-                    )
-                    .when(self.annotation_enabled, |this| {
-                        this.child(self.render_annotation_color_picker(cx))
-                            .child(
-                                Button::new("annotation-size")
-                                    .ghost()
-                                    .xsmall()
-                                    .label(format!("Brush {:.0}", self.annotation_size))
-                                    .tooltip("Cycle brush size")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.annotation_size = match this.annotation_size as u32 {
-                                            0..=3 => 4.0,
-                                            4 => 8.0,
-                                            8 => 12.0,
-                                            _ => 2.0,
-                                        };
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("annotation-clear")
-                                    .ghost()
-                                    .xsmall()
-                                    .label("Clear")
-                                    .tooltip("Clear annotations")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.clear_annotations(cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("annotation-save")
-                                    .ghost()
-                                    .xsmall()
-                                    .label("Save PNG")
-                                    .tooltip("Save annotated copy as PNG")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_annotations(window, cx);
-                                    })),
-                            )
-                    })
-                },
-            )
+    fn render_image_tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex().gap_1().items_center().flex_wrap().when(
+            self.kind == DocumentKind::Image && !self.is_svg_image(),
+            |this| {
+                this.child(
+                    Button::new("annotate")
+                        .ghost()
+                        .xsmall()
+                        .label(if self.annotation_enabled {
+                            "Annotating"
+                        } else {
+                            "Annotate"
+                        })
+                        .tooltip("Toggle freehand image annotation")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.annotation_enabled = !this.annotation_enabled;
+                            this.current_annotation = None;
+                            cx.notify();
+                        })),
+                )
+                .when(self.annotation_enabled, |this| {
+                    this.child(self.render_annotation_color_picker(cx))
+                        .child(
+                            Button::new("annotation-size")
+                                .ghost()
+                                .xsmall()
+                                .label(format!("Brush {:.0}", self.annotation_size))
+                                .tooltip("Cycle brush size")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.annotation_size = match this.annotation_size as u32 {
+                                        0..=3 => 4.0,
+                                        4 => 8.0,
+                                        8 => 12.0,
+                                        _ => 2.0,
+                                    };
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("annotation-clear")
+                                .ghost()
+                                .xsmall()
+                                .label("Clear")
+                                .tooltip("Clear annotations")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.clear_annotations(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("annotation-save")
+                                .ghost()
+                                .xsmall()
+                                .label("Save PNG")
+                                .tooltip("Save annotated copy as PNG")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.save_annotations(window, cx);
+                                })),
+                        )
+                })
+            },
+        )
     }
 
     fn render_zoom(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1289,14 +1254,18 @@ impl DocumentView {
         self.page_width.max_width().map(px)
     }
 
-    fn render_editor(&self, cx: &App) -> impl IntoElement {
-        let background = cx.theme().title_bar;
+    fn render_editor(&self, compact: bool, cx: &App) -> impl IntoElement {
+        let background = cx.theme().background;
         let editor_state = self.editor.clone();
         div()
             .size_full()
             .bg(background)
-            .pt_3()
-            .px_1()
+            .when(self.kind == DocumentKind::Markdown, |view| {
+                view.pt_6().px(if compact { px(8.) } else { px(20.) })
+            })
+            .when(self.kind != DocumentKind::Markdown, |view| {
+                view.pt_3().px_1()
+            })
             .when(self.kind == DocumentKind::Markdown, |element| {
                 element.capture_action(move |action: &Enter, window, cx| {
                     if crate::markdown_editing::continue_markdown_list(
@@ -1312,7 +1281,11 @@ impl DocumentView {
             .child(
                 Editor::new(&self.editor)
                     .h(relative(1.))
-                    .text_size(px(14. * self.zoom))
+                    .text_size(px(if self.kind == DocumentKind::Markdown {
+                        15.
+                    } else {
+                        14.
+                    } * self.zoom))
                     .line_height(relative(1.55))
                     .p_0()
                     .border_0()
@@ -1332,7 +1305,7 @@ impl DocumentView {
             .font_weight(FontWeight::SEMIBOLD);
         let cells = StyleRefinement::default().font_family(cx.theme().font_family.clone());
         let markdown = self.kind == DocumentKind::Markdown;
-        let reading_size = px(17.5 * self.zoom);
+        let reading_size = px(16.5 * self.zoom);
         let mut style = TextViewStyle::default()
             .table(table)
             .table_head(header)
@@ -1477,9 +1450,9 @@ impl DocumentView {
                 })
                 .text_size(rems(self.zoom))
                 .when(markdown, |view| {
-                    view.font_family(reading_font(cx))
+                    view.font_family(cx.theme().font_family.clone())
                         .text_size(reading_size)
-                        .line_height(relative(1.65))
+                        .line_height(relative(1.6))
                 })
                 .w_full()
                 .px(if compact { px(14.) } else { px(28.) })
@@ -1597,7 +1570,7 @@ impl DocumentView {
         }
 
         match self.mode {
-            ViewMode::Edit => self.render_editor(cx).into_any_element(),
+            ViewMode::Edit => self.render_editor(compact, cx).into_any_element(),
             ViewMode::Preview => self.render_preview(compact, cx).into_any_element(),
             ViewMode::Split => {
                 let group = if compact {
@@ -1609,24 +1582,45 @@ impl DocumentView {
                     resizable_panel().when(compact, |panel| panel.size_range(px(40.)..Pixels::MAX))
                 };
                 group
-                    .child(panel().child(self.render_editor(cx)))
+                    .child(panel().child(self.render_editor(compact, cx)))
                     .child(panel().child(self.render_preview(compact, cx)))
                     .into_any_element()
             }
         }
     }
 
+    pub fn reading_details(&self, cx: &App) -> (String, String) {
+        let stats = self
+            .stats
+            .get_or_init(|| DocumentStats::count(self.editor.read(cx).value().as_ref()));
+        (
+            format!("{} words", stats.words),
+            format!(
+                "{} min read · {} lines · {} characters · {} paragraphs",
+                stats.words.div_ceil(225),
+                stats.lines,
+                stats.chars,
+                stats.paragraphs
+            ),
+        )
+    }
+
     fn render_status(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let value = self.editor.read(cx).value().to_string();
-        let words = value.split_whitespace().count();
-        let paragraphs = value
-            .split("\n\n")
-            .filter(|part| !part.trim().is_empty())
-            .count();
+        let stats = self
+            .stats
+            .get_or_init(|| DocumentStats::count(self.editor.read(cx).value().as_ref()));
+        let words = stats.words;
         let path = self
             .path
-            .as_ref()
-            .map(|path| path.display().to_string())
+            .as_deref()
+            .map(|path| {
+                let parent = path.parent().and_then(Path::file_name);
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                match parent {
+                    Some(folder) => format!("{}  /  {name}", folder.to_string_lossy()),
+                    None => name.into_owned(),
+                }
+            })
             .unwrap_or_else(|| "Unsaved document".to_string());
 
         h_flex()
@@ -1650,7 +1644,10 @@ impl DocumentView {
                             .xsmall()
                             .icon(IconName::Copy)
                             .accessibility_label("Copy file path")
-                            .tooltip("Copy file path")
+                            .tooltip(format!(
+                                "Copy file path · {}",
+                                self.path.as_deref().unwrap_or(Path::new("")).display()
+                            ))
                             .on_click(move |_, window, cx| {
                                 _ = owner.update(cx, |app, cx| {
                                     app.copy_file_path(cx);
@@ -1670,21 +1667,10 @@ impl DocumentView {
             })
             .when(self.kind.is_text_editable() && !compact, |this| {
                 this.child(div().flex_none().child(format!(
-                    "{} lines · {words} words · {} chars · {paragraphs} paragraphs",
-                    value.lines().count(),
-                    value.chars().count()
+                    "{words} words · {} lines · {} chars · {} paragraphs",
+                    stats.lines, stats.chars, stats.paragraphs
                 )))
             })
-            .when(
-                !compact && self.kind == DocumentKind::Markdown && words > 0,
-                |this| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .child(format!("{} min read", words.div_ceil(225))),
-                    )
-                },
-            )
             .child(self.render_zoom(compact, cx))
     }
 }
@@ -1710,14 +1696,18 @@ impl Render for DocumentView {
             .and_then(WeakEntity::upgrade)
             .map(|owner| owner.read(cx).workspace_width(viewport_width))
             .unwrap_or(viewport_width);
-        let compact = workspace_width < px(560.);
-        let show_tools = (self.kind == DocumentKind::Markdown && !self.is_preview_only())
-            || (self.kind == DocumentKind::Image && !self.is_svg_image());
+        let compact = workspace_width < px(660.);
+        let bare = self
+            .owner
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some_and(|app| app.read(cx).distraction_free());
+        let show_tools = self.kind == DocumentKind::Image && !self.is_svg_image();
         v_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .when(show_tools, |surface| {
+            .when(show_tools && !bare, |surface| {
                 surface.child(
                     div()
                         .w_full()
@@ -1726,7 +1716,7 @@ impl Render for DocumentView {
                         .py_0p5()
                         .border_b_1()
                         .border_color(cx.theme().border)
-                        .child(self.render_document_tools(compact, cx)),
+                        .child(self.render_image_tools(cx)),
                 )
             })
             .when(
@@ -1742,7 +1732,9 @@ impl Render for DocumentView {
                     .overflow_hidden()
                     .child(self.render_content(compact, cx)),
             )
-            .child(self.render_status(compact, cx))
+            .when(!bare && self.kind != DocumentKind::Markdown, |surface| {
+                surface.child(self.render_status(compact, cx))
+            })
             .into_any_element()
     }
 }
@@ -1779,26 +1771,6 @@ fn percent_decode(value: &str) -> String {
         index += 1;
     }
     String::from_utf8_lossy(&decoded).to_string()
-}
-
-fn reading_font(cx: &App) -> SharedString {
-    static FAMILY: OnceLock<Option<SharedString>> = OnceLock::new();
-    FAMILY
-        .get_or_init(|| {
-            let installed = cx.text_system().all_font_names();
-            [
-                "Georgia",
-                "Bitstream Charter",
-                "Noto Serif",
-                "Liberation Serif",
-                "DejaVu Serif",
-            ]
-            .into_iter()
-            .find(|family| installed.iter().any(|name| name == family))
-            .map(SharedString::from)
-        })
-        .clone()
-        .unwrap_or_else(|| cx.theme().font_family.clone())
 }
 
 fn table_to_csv(headers: &[String], rows: &[Vec<String>]) -> String {
@@ -1868,11 +1840,11 @@ fn alert_surface(cx: &App, color: Hsla) -> Div {
         .bg(color.opacity(0.08))
 }
 
-fn renderable_source(kind: DocumentKind, source: &str) -> String {
+fn renderable_source(kind: DocumentKind, source: &str) -> Cow<'_, str> {
     if kind == DocumentKind::Markdown {
         expand_wiki_links(source)
     } else {
-        String::new()
+        Cow::Borrowed("")
     }
 }
 
@@ -1961,18 +1933,19 @@ fn pretty_json(source: &str) -> Result<String> {
     Ok(result)
 }
 
-fn expand_wiki_links(source: &str) -> String {
+fn expand_wiki_links(source: &str) -> Cow<'_, str> {
+    if !source.contains("[[") {
+        return Cow::Borrowed(source);
+    }
     static WIKI_RE: OnceLock<regex::Regex> = OnceLock::new();
     let regex = WIKI_RE.get_or_init(|| {
         regex::Regex::new(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]]").expect("wiki link regex")
     });
-    regex
-        .replace_all(source, |captures: &regex::Captures<'_>| {
-            let target = captures.get(1).map(|m| m.as_str()).unwrap_or_default();
-            let label = captures.get(2).map(|m| m.as_str()).unwrap_or(target);
-            format!("[{label}](mdpeek-wiki:{})", encode_wiki_target(target))
-        })
-        .into_owned()
+    regex.replace_all(source, |captures: &regex::Captures<'_>| {
+        let target = captures.get(1).map(|m| m.as_str()).unwrap_or_default();
+        let label = captures.get(2).map(|m| m.as_str()).unwrap_or(target);
+        format!("[{label}](mdpeek-wiki:{})", encode_wiki_target(target))
+    })
 }
 
 fn encode_wiki_target(target: &str) -> String {
@@ -2063,6 +2036,27 @@ mod tests {
     use super::{Path, percent_decode, uses_mdx_extensions};
 
     #[test]
+    fn counts_windows_paragraphs_and_unicode() {
+        let stats = super::DocumentStats::count("café\r\n\r\n新");
+        assert_eq!(
+            (stats.paragraphs, stats.lines, stats.words, stats.chars),
+            (2, 3, 2, 9)
+        );
+    }
+
+    #[test]
+    fn ordinary_markdown_borrows_the_source_and_wiki_links_still_resolve() {
+        assert!(matches!(
+            super::expand_wiki_links("# Field guide"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert_eq!(
+            super::expand_wiki_links("[[Field guide|Atlas]]"),
+            "[Atlas](mdpeek-wiki:Field%20guide)"
+        );
+    }
+
+    #[test]
     fn only_mdx_documents_use_mdx_preview_parsing() {
         assert!(uses_mdx_extensions(Some(Path::new("note.mdx"))));
         assert!(uses_mdx_extensions(Some(Path::new("note.MDX"))));
@@ -2089,7 +2083,7 @@ mod tests {
 
 #[cfg(test)]
 mod outline_tests {
-    use super::{DocumentKind, Path, check_disk_version, markdown_headings};
+    use super::{DocumentKind, Path, check_disk_version, markdown_outline};
 
     #[test]
     fn saving_rejects_a_stale_buffer_even_when_the_file_length_matches() {
@@ -2103,9 +2097,18 @@ mod outline_tests {
     }
 
     #[test]
+    fn outline_shows_only_unfinished_tasks_with_navigable_source_ranges() {
+        let source = "- [x] Done\n  - [ ] Check *café*\n\n```\n- [ ] example\n```";
+        let outline = markdown_outline(DocumentKind::Markdown, source);
+        assert_eq!(outline.tasks.len(), 1);
+        assert_eq!(outline.tasks[0].title, "Check café");
+        assert_eq!(&source[outline.tasks[0].source.clone()], "Check *café*");
+    }
+
+    #[test]
     fn outline_uses_markdown_heading_positions_and_skips_code_and_frontmatter() {
         let source = "---\r\ntitle: Example\r\n---\r\n\r\nReading *plan*\r\n============\r\n\r\n~~~md\r\n# Hidden\r\n~~~\r\n\r\n## Café facts\r\n";
-        let headings = markdown_headings(DocumentKind::Markdown, source);
+        let headings = markdown_outline(DocumentKind::Markdown, source).headings;
         let entries: Vec<_> = headings
             .iter()
             .map(|heading| {

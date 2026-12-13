@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-13
+
+- Markdown now fills the window by default. Switch widths from the view menu or keep a previously saved width.
+- Pin frequently used files to the sidebar and switch between Edit, Split and Preview from the header.
+- Insert Markdown blocks with the slash menu. The sidebar now lists unfinished tasks and jumps to their location in the document.
+- Opening the terminal exits distraction-free mode, and closing the last document restores the workspace controls.
+- Markdown has a single top bar. Formatting lives under Aa, and zoom and width controls share the view menu. The new Windows icon and both themes have been refreshed.
+- Ordinary typing no longer triggers snippet suggestions. Reading and writing focus modes hide document controls. Start from a template or open a folder directly from the welcome screen.
+- Reuse document statistics on redraw and avoid copying Markdown for previews when no wiki links need expansion.
+
 ## [3.8.0] - 2026-12-13
 
 ### Added

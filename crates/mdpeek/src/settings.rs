@@ -18,6 +18,7 @@ pub struct SessionState {
     pub space: SpaceState,
     pub other_spaces: Vec<SpaceState>,
     pub active_space: usize,
+    pub pinned_paths: Vec<PathBuf>,
     pub recent_paths: Vec<PathBuf>,
     pub dark_mode: bool,
 }
@@ -52,7 +53,7 @@ impl Default for SpaceState {
             open_paths: Vec::new(),
             active: 0,
             root_dir: None,
-            sidebar_visible: true,
+            sidebar_visible: false,
             terminal: TerminalLayout::default(),
             document_positions: BTreeMap::new(),
         }
@@ -84,9 +85,9 @@ pub fn recent_files(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PageWidth {
-    #[default]
     Standard,
     Wide,
+    #[default]
     Full,
 }
 
@@ -113,7 +114,7 @@ impl PageWidth {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub editor_line_numbers: bool,
     #[serde(default = "default_true")]
     pub editor_word_wrap: bool,
@@ -132,13 +133,13 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            editor_line_numbers: true,
+            editor_line_numbers: false,
             editor_word_wrap: true,
             autosave: false,
             auto_update: true,
             typewriter_mode: false,
             version_history: true,
-            page_width: PageWidth::Standard,
+            page_width: PageWidth::Full,
         }
     }
 }
@@ -201,15 +202,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pins_survive_restart_and_older_sessions_start_without_pins() {
+        let mut session: SessionState = serde_json::from_str("{}").unwrap();
+        assert!(session.pinned_paths.is_empty());
+        session.pinned_paths.push(PathBuf::from("Atlas.md"));
+        let restored: SessionState =
+            serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+        assert_eq!(restored.pinned_paths, session.pinned_paths);
+    }
+
+    #[test]
     fn settings_default_to_readable_editing() {
         let settings = AppSettings::default();
-        assert!(settings.editor_line_numbers);
+        assert!(!settings.editor_line_numbers);
         assert!(settings.editor_word_wrap);
         assert!(!settings.autosave);
         assert!(settings.auto_update);
         assert!(!settings.typewriter_mode);
         assert!(settings.version_history);
-        assert_eq!(settings.page_width, PageWidth::Standard);
+        assert_eq!(settings.page_width, PageWidth::Full);
     }
 
     #[test]
@@ -233,7 +244,7 @@ mod tests {
         let restored: AppSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(restored.page_width, PageWidth::Wide);
         let legacy: AppSettings = serde_json::from_str(r#"{"autosave":true}"#).unwrap();
-        assert_eq!(legacy.page_width, PageWidth::Standard);
+        assert_eq!(legacy.page_width, PageWidth::Full);
     }
 
     #[test]
@@ -252,10 +263,10 @@ mod tests {
     }
 
     #[test]
-    fn session_defaults_are_empty_with_sidebar_visible() {
+    fn session_defaults_to_full_window() {
         let state = SessionState::default();
         assert!(state.space.open_paths.is_empty());
-        assert!(state.space.sidebar_visible);
+        assert!(!state.space.sidebar_visible);
     }
     #[test]
     fn older_sessions_without_recents_still_load() {

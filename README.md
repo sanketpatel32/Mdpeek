@@ -1,71 +1,44 @@
 <div align="center">
 
-<img src="assets/logo.svg" alt="mdpeek logo" width="80" height="80" />
+<img src="assets/logo.svg" alt="" width="88" height="88" />
 
-# mdpeek
+# MDpeek
 
-**A quiet, fast native Markdown reader and editor.**
+**Read, write and review Markdown in native desktop windows.**
 
-Mdpeek is being rebuilt as a pure Rust desktop application using GPUI. The former Tauri/JavaScript implementation has been removed from the main application path; the native crate is now the product.
-
-[![License: MIT](https://img.shields.io/github/license/sanketpatel32/Mdpeek)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-windows%20%C2%B7%20linux%20%C2%B7%20macos-blue)](https://github.com/sanketpatel32/Mdpeek/releases/latest)
+[Download for Windows](https://github.com/sanketpatel32/Mdpeek/releases/download/v4.0.0/mdpeek-4.0.0-setup.exe) · [Portable Windows, Linux and Intel Mac](https://github.com/sanketpatel32/Mdpeek/releases/latest) · [Keyboard shortcuts](#keyboard-shortcuts)
 
 </div>
 
-## What’s new in v3.8.0
+![MDpeek in Split mode with a pinned field guide, outline, source and live preview](.github/assets/mdpeek-split.png)
 
-- Reopened sessions restore text cursor and editor scroll positions, Markdown preview positions, and each Markdown document’s Edit, Split, or Preview mode.
-- The template picker now includes ready-to-use Daily note, Meeting notes, and Project plan starter templates.
-- Signed update downloads remain enabled by default for installer-based Windows builds, so future updates can install from inside Mdpeek.
+## Make room for the document
 
-[Download v3.8.0 for Windows, Linux, or macOS](https://github.com/sanketpatel32/Mdpeek/releases/tag/v3.8.0).
+Open a Markdown file and the preview uses the available width. The current view in the top bar opens a menu with **Edit**, **Split** and **Preview**. Use **Aa** for formatting, or **…** for file and workspace actions. Drag the divider in Split to give either side more space. The panes stack when the window gets narrow.
 
-## Current native feature set
+- Open the view menu and choose **Full**, **Standard** (820 px) and **Wide** (1020 px). MDpeek remembers your choice. If you saved a narrower width in an earlier version, select Full once.
+- Pin a file from **…** or its tab menu to keep it above the folder tree, even after closing the tab. Hover a pin to distinguish files with the same name.
+- Use **F11** to read or **Ctrl+Shift+Enter** to write with the header hidden. Press **Esc** to leave writing focus.
+- Type `/` on a new Markdown line, then narrow the menu with a word like `table` or `task`. Press Enter to insert the block.
+- Pick an item under **Open tasks** to jump to its line. Tick it in Preview to update the Markdown and remove it from the list. Nested tasks count, examples inside code fences stay out.
 
-- Multi-tab Markdown, text, code, JSON, CSV/TSV, XLSX, PDF, and image documents
-- PDF viewing with page navigation, zoom, freehand drawing, area highlights, and notes
-- Markdown-only Edit, Split, and Preview modes in the tab context menu and command palette
-- JSON formatting, editable CSV/TSV source with a read-only grid, and read-only XLSX worksheets
-- Markdown rendering with GFM tables, task lists, frontmatter, MDX parsing, alert/callout surfaces, basic Mermaid flowcharts, and local images
-- Source editing with line numbers, indentation guides, folding, syntax highlighting, editor search/replace, Markdown autocomplete, smart list continuation, autopairing, formatting toolbar, and line operations
-- Clickable preview task checkboxes that update the Markdown source
-- Inline and block math fallback rendering with Unicode/script compaction
-- Wiki links (`[[Page]]`) and relative Markdown links open as documents
-- File explorer, heading outline, quick open (`Ctrl+P`), workspace content search (`Ctrl+Shift+F`), project-wide replace (`Ctrl+Shift+R`), daily notes (`Ctrl+Shift+D`), reopen closed tab, and reading mode (`F11`)
-- Session restoration for open documents, workspace, sidebar, theme, active tab, text cursor and scroll positions, and Markdown view mode
-- A native terminal with PowerShell on Windows, your default shell on Linux and macOS, multiple tabs, and right or down splits
-- Named Spaces that restore folders, document tabs, and terminal layouts and working directories
-- On Windows, terminal restoration uses the last drive-letter directory reported by the PowerShell prompt.
-- Automatic reload for externally changed clean files
-- HTML, plain-text, and simple PDF export
-- Visual table editing at the cursor (`Ctrl+Alt+M`) with cell, row, column, movement, deletion, and alignment controls; copy tables as Markdown/CSV/TSV and fenced code blocks
-- Markdown snippet picker (`Ctrl+Shift+S`) for common blocks and structures
-- Reusable custom and starter document templates with date, time, weekday, and title placeholders, plus a Standard/Wide/Full Markdown page width
-- Focus mode (`Ctrl+Shift+Enter`) that hides the workspace chrome without leaving the current editor layout
-- Zoom controls and keyboard shortcuts for the active document
-- Text transformations for sorting, case conversion, generated tables of contents, and date insertion
-- Copy rendered HTML/plain text, browser preview, document back/forward history, and bulk tab close commands
-- Persistent settings for line numbers, word wrap, autosave, automatic updates, typewriter scrolling, Markdown page width, local Markdown version history, and theme
-- Signed updates for installer-based Windows builds. Startup downloads are enabled by default, ready updates appear as a notification and title-bar button, and **Settings → Updates** also supports manual checks and installation.
-- Document statistics with word/character counts, paragraph count, and reading time
-- Freehand image annotation with color/size controls and non-destructive PNG export
-- Document link checking (`Ctrl+Alt+I`)
-- Light and dark themes
+[Full-width preview](.github/assets/mdpeek-preview.png) · [Narrow window](.github/assets/mdpeek-narrow.png) · [Release notes](CHANGELOG.md)
+
+## Work with local files
+
+**Organize a project.** Open a folder with `Ctrl+Shift+E`, find files with `Ctrl+P`, search their contents with `Ctrl+Shift+F` and open today's daily note with `Ctrl+Shift+D`. Named Spaces remember folders, tabs and terminal layouts. The sidebar button reveals the outline and unfinished tasks. Hover the word count for more statistics. Relative Markdown links and `[[wiki links]]` open local notes.
+
+**Write and revise.** Start from a meeting, daily note or project template. Edit tables with `Ctrl+Alt+M`, check links with `Ctrl+Alt+I` and use the command palette for version history, text transformations and exports. Markdown supports task lists, callouts, frontmatter, images, basic Mermaid flowcharts and simplified math. Export HTML, plain text or a simple PDF.
+
+**Keep references nearby.** Open code, text, JSON, CSV, TSV, XLSX, images and PDFs in tabs. Format JSON, inspect spreadsheets, mark up images or open a terminal beside the document. XLSX is read-only.
+
+**Choose what persists.** Settings (`Ctrl+,`) control autosave, local Markdown history, word wrap, line numbers and updates. Installer-based Windows builds check for signed updates by default. Session restore remembers saved files, positions and Markdown view modes. Save untitled notes before quitting.
 
 ## Annotate a PDF
 
 Open a PDF from the explorer, **Open File**, or **Quick Open**. Use **Draw** for freehand lines, **Highlight** to drag over an area, or **Note** to put a comment on the page. **Undo** removes the latest annotation on the current page. **Save copy** writes a separate PDF with the annotations and preserves the original. Use the arrow keys or **Page Up** and **Page Down** to change pages, and press **N** in the viewer to add a note at the center of the page.
 
 Mdpeek renders one page at a time and frees the page image when you switch tabs. The viewer supports unencrypted PDFs up to 64 MiB.
-
-## Screenshots
-
-| Light theme | Dark theme |
-| --- | --- |
-| [![Light theme with the Markdown editor and preview side by side](.github/assets/workspace-light-split.jpg)](.github/assets/workspace-light-split.jpg) | [![Dark theme with the Markdown editor and preview side by side](.github/assets/workspace-dark-split.jpg)](.github/assets/workspace-dark-split.jpg) |
-
-[Welcome screen](.github/assets/workspace-light-welcome.jpg) · [Stacked Split in a narrow window](.github/assets/workspace-narrow-split.jpg)
 
 ## Build and run
 
@@ -137,10 +110,8 @@ cargo run -p mdpeek -- README.md path/to/workspace
 | Next/previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | Quit | `Ctrl+Q` or `Alt+F4` |
 
-## Rebuild status
+## Credits and contributing
 
-This is an alpha native rebuild. Core document workflows are implemented in Rust/GPUI, but the legacy application had a much larger feature surface. Mermaid flowcharts, visual table operations, image annotation, editor line operations, formatting controls, editor preferences, transformations, document navigation history, and export/copy conveniences are now ported. Full KaTeX typesetting, additional Mermaid diagram families, and rich system print preview are still pending. The current PDF export uses a simple layout.
+Built with Rust and [GPUI Kit](https://gpui-kit.com/). The slash menu and pinned notes take inspiration from [Quiet](https://github.com/s1dashu/quiet-md).
 
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md). Commit small, focused changes using conventional commit messages.
+[Contributing guide](CONTRIBUTING.md) · [MIT license](LICENSE)
