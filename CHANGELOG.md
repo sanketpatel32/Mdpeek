@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.8.0] - 2026-12-13
+
+### Added
+
+- Session restoration now remembers text cursor and editor scroll positions, Markdown preview scroll positions, and each Markdown document's Edit, Split, or Preview mode.
+- The template picker includes ready-to-use Daily note, Meeting notes, and Project plan starter templates. A custom template with the same name replaces its starter template in the picker.
+
 ## [3.7.0] - 2026-12-13
 
 ### Added

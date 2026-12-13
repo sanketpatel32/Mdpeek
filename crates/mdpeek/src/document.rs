@@ -30,7 +30,7 @@ use crate::{
     math::{InlineMathPlugin, MathPlugin},
     mermaid::MermaidPlugin,
     pdf_view::PdfView,
-    settings::{PageWidth, file_identity},
+    settings::{DocumentPosition, PageWidth, file_identity},
     spreadsheet::{Sheet, Workbook},
 };
 
@@ -109,8 +109,9 @@ impl DocumentKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ViewMode {
+    #[default]
     Preview,
     Edit,
     Split,
@@ -187,6 +188,7 @@ pub struct DocumentView {
     page_width: PageWidth,
     typewriter_enabled: bool,
     typewriter_center_pending: bool,
+    position_restore_pending: Option<DocumentPosition>,
     version_history_setting: bool,
     annotation_enabled: bool,
     annotation_color_index: usize,
@@ -300,6 +302,7 @@ impl DocumentView {
             page_width: PageWidth::default(),
             typewriter_enabled: false,
             typewriter_center_pending: false,
+            position_restore_pending: None,
             version_history_setting: false,
             annotation_enabled: false,
             annotation_color_index: 0,
@@ -484,6 +487,63 @@ impl DocumentView {
             let offset = offset.min(editor.value().len());
             editor.set_selected_range(offset..offset, cx);
         });
+    }
+
+    pub fn reading_position(&self, cx: &App) -> DocumentPosition {
+        let editor = self.editor.read(cx);
+        let preview_top = self.preview.read(cx).list_state().logical_scroll_top();
+        DocumentPosition {
+            mode: self.mode,
+            cursor: editor.selected_range().start,
+            editor_scroll_y: editor.scroll_y_f64(),
+            preview_item: preview_top.item_ix,
+            preview_offset_in_item: f32::from(preview_top.offset_in_item),
+        }
+    }
+
+    pub fn restore_position(&mut self, position: DocumentPosition, cx: &mut Context<Self>) {
+        self.set_mode(position.mode, cx);
+        self.select_offset(position.cursor, cx);
+        self.position_restore_pending = Some(position);
+        cx.notify();
+    }
+
+    fn apply_position_restore(
+        &mut self,
+        position: DocumentPosition,
+        attempt: u8,
+        cx: &mut Context<Self>,
+    ) {
+        if attempt == 0 {
+            self.editor.update(cx, |editor, cx| {
+                editor.set_scroll_y_f64(position.editor_scroll_y, cx);
+            });
+        }
+        if self.kind != DocumentKind::Markdown {
+            return;
+        }
+        let preview = self.preview.read(cx);
+        let ready =
+            !preview.rendered_text().source().is_empty() && preview.list_state().item_count() > 0;
+        if !ready {
+            if attempt < 60 {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(50))
+                        .await;
+                    _ = this.update(cx, |view, cx| {
+                        view.apply_position_restore(position, attempt + 1, cx);
+                    });
+                })
+                .detach();
+            }
+            return;
+        }
+        preview.list_state().scroll_to(ListOffset {
+            item_ix: position.preview_item,
+            offset_in_item: px(position.preview_offset_in_item),
+        });
+        cx.notify();
     }
 
     pub fn toggle_task(
@@ -1637,6 +1697,11 @@ impl Render for DocumentView {
         if self.typewriter_center_pending {
             self.typewriter_center_pending = false;
             cx.on_next_frame(window, |view, _, cx| view.center_typewriter_cursor(cx));
+        }
+        if let Some(position) = self.position_restore_pending.take() {
+            cx.on_next_frame(window, move |view, _, cx| {
+                view.apply_position_restore(position, 0, cx);
+            });
         }
         let viewport_width = window.viewport_size().width;
         let workspace_width = self

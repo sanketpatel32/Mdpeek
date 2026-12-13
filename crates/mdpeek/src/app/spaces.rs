@@ -5,7 +5,7 @@ use gpui_kit::component::{
 
 use super::*;
 use crate::{
-    settings::SpaceState,
+    settings::{SpaceState, document_position_key},
     terminal::TerminalPane,
     terminal_panel::{SplitDirection, TerminalPanel},
 };
@@ -42,11 +42,15 @@ impl LiveSpace {
     pub fn snapshot(&self, cx: &App) -> SpaceState {
         let mut active = 0;
         let mut open_paths = Vec::new();
+        let mut document_positions = std::collections::BTreeMap::new();
         for (index, document) in self.documents.iter().enumerate() {
-            if let Some(path) = &document.read(cx).path {
+            let document = document.read(cx);
+            if let Some(path) = &document.path {
                 if index == self.active {
                     active = open_paths.len();
                 }
+                document_positions
+                    .insert(document_position_key(path), document.reading_position(cx));
                 open_paths.push(path.clone());
             }
         }
@@ -57,6 +61,7 @@ impl LiveSpace {
             open_paths,
             active,
             terminal: self.terminal.snapshot(cx),
+            document_positions,
         }
     }
 }
@@ -107,9 +112,18 @@ impl Mdpeek {
             .open_paths
             .get(saved.active)
             .map(|path| file_identity(path));
+        let positions = saved.document_positions.clone();
         let was_restoring = std::mem::replace(&mut self.restoring, true);
         for path in unique_existing_files(saved.open_paths) {
-            self.open_path(path, window, cx);
+            let position = positions.get(&document_position_key(&path)).copied();
+            self.open_path(path.clone(), window, cx);
+            if let (Some(position), Some(index)) =
+                (position, self.document_index(&file_identity(&path), cx))
+            {
+                self.space.documents[index].update(cx, |document, cx| {
+                    document.restore_position(position, cx);
+                });
+            }
         }
         self.restoring = was_restoring;
         self.space.active = active_path

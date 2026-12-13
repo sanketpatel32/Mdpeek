@@ -13,14 +13,13 @@ Mdpeek is being rebuilt as a pure Rust desktop application using GPUI. The forme
 
 </div>
 
-## What’s new in v3.7.0
+## What’s new in v3.8.0
 
-- Signed update downloads on startup are enabled by default for installer-based Windows builds.
-- Ready updates appear as a notification and visible title-bar button with a guided install-and-restart dialog.
-- Focus mode (`Ctrl+Shift+Enter`) hides the workspace chrome while you keep editing; `Esc` leaves it.
-- Choose a Standard, Wide, or Full Markdown page width, and create documents from reusable templates with date, time, weekday, and title placeholders.
+- Reopened sessions restore text cursor and editor scroll positions, Markdown preview positions, and each Markdown document’s Edit, Split, or Preview mode.
+- The template picker now includes ready-to-use Daily note, Meeting notes, and Project plan starter templates.
+- Signed update downloads remain enabled by default for installer-based Windows builds, so future updates can install from inside Mdpeek.
 
-[Download v3.7.0 for Windows, Linux, or macOS](https://github.com/sanketpatel32/Mdpeek/releases/tag/v3.7.0).
+[Download v3.8.0 for Windows, Linux, or macOS](https://github.com/sanketpatel32/Mdpeek/releases/tag/v3.8.0).
 
 ## Current native feature set
 
@@ -34,7 +33,7 @@ Mdpeek is being rebuilt as a pure Rust desktop application using GPUI. The forme
 - Inline and block math fallback rendering with Unicode/script compaction
 - Wiki links (`[[Page]]`) and relative Markdown links open as documents
 - File explorer, heading outline, quick open (`Ctrl+P`), workspace content search (`Ctrl+Shift+F`), project-wide replace (`Ctrl+Shift+R`), daily notes (`Ctrl+Shift+D`), reopen closed tab, and reading mode (`F11`)
-- Session restoration for open documents, workspace, sidebar, theme, and active tab
+- Session restoration for open documents, workspace, sidebar, theme, active tab, text cursor and scroll positions, and Markdown view mode
 - A native terminal with PowerShell on Windows, your default shell on Linux and macOS, multiple tabs, and right or down splits
 - Named Spaces that restore folders, document tabs, and terminal layouts and working directories
 - On Windows, terminal restoration uses the last drive-letter directory reported by the PowerShell prompt.
@@ -42,7 +41,7 @@ Mdpeek is being rebuilt as a pure Rust desktop application using GPUI. The forme
 - HTML, plain-text, and simple PDF export
 - Visual table editing at the cursor (`Ctrl+Alt+M`) with cell, row, column, movement, deletion, and alignment controls; copy tables as Markdown/CSV/TSV and fenced code blocks
 - Markdown snippet picker (`Ctrl+Shift+S`) for common blocks and structures
-- Reusable document templates with date, time, weekday, and title placeholders, plus a Standard/Wide/Full Markdown page width
+- Reusable custom and starter document templates with date, time, weekday, and title placeholders, plus a Standard/Wide/Full Markdown page width
 - Focus mode (`Ctrl+Shift+Enter`) that hides the workspace chrome without leaving the current editor layout
 - Zoom controls and keyboard shortcuts for the active document
 - Text transformations for sorting, case conversion, generated tables of contents, and date insertion
