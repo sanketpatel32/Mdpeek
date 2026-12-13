@@ -44,6 +44,13 @@ const SNIPPETS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+fn slash_allowed(prefix: &str) -> bool {
+    let line = prefix.rsplit('\n').next().unwrap_or_default();
+    line.len() <= 3
+        && line.bytes().all(|b| b == b' ')
+        && !crate::markdown_editing::in_fenced_code(prefix, prefix.len())
+}
+
 impl MarkdownCompletions {
     pub fn provider() -> Rc<dyn CompletionProvider> {
         Rc::new(Self)
@@ -97,11 +104,28 @@ impl CompletionProvider for MarkdownCompletions {
                 }
                 start -= ch.len_utf8();
             }
-            text.slice(text.byte_to_char_idx(start)..text.byte_to_char_idx(offset))
-                .to_string()
+            text.slice(start..offset).to_string()
         };
-        let normalized = query.trim().to_lowercase();
         let start = offset.saturating_sub(query.len());
+        let slash = query.starts_with('/');
+        // Keep ordinary prose free of popups. Explicit completion still searches all snippets.
+        if trigger.trigger_kind == CompletionTriggerKind::TRIGGER_CHARACTER
+            && !slash
+            && query.starts_with(char::is_alphanumeric)
+        {
+            return Task::ready(Ok(CompletionResponse::Array(vec![])));
+        }
+        if slash
+            && (!query[1..].chars().all(char::is_alphanumeric)
+                || !slash_allowed(&text.slice(0..start).to_string()))
+        {
+            return Task::ready(Ok(CompletionResponse::Array(vec![])));
+        }
+        let normalized = query
+            .strip_prefix('/')
+            .unwrap_or(&query)
+            .trim()
+            .to_lowercase();
         let (Some(start_position), Some(end_position)) = (
             Self::offset_position(text, start),
             Self::offset_position(text, offset),
@@ -117,18 +141,34 @@ impl CompletionProvider for MarkdownCompletions {
                     || insert.to_lowercase().contains(&normalized)
                     || detail.to_lowercase().contains(&normalized)
             })
-            .map(|(label, insert, detail)| Self::completion_item(label, insert, detail, range))
+            .map(|(label, insert, detail)| {
+                let mut item = Self::completion_item(label, insert, detail, range);
+                if slash {
+                    item.filter_text = Some(format!("/{label} {detail}"));
+                }
+                item
+            })
             .collect();
         Task::ready(Ok(CompletionResponse::Array(items)))
     }
 
     fn is_completion_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
-        new_text.chars().all(|ch| {
-            ch.is_alphanumeric()
-                || matches!(
-                    ch,
-                    '#' | '-' | '!' | '[' | '*' | '_' | '`' | '|' | '$' | '>' | '~'
-                )
-        })
+        new_text.len() == 1
+            && (new_text == "/"
+                || new_text.as_bytes()[0].is_ascii_alphanumeric()
+                || "#-![*_`|$>~".contains(new_text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn slash_is_for_block_starts_outside_code() {
+        for valid in ["", "  ", "café\n", "~~~\nexample\n~~~\n"] {
+            assert!(super::slash_allowed(valid));
+        }
+        for invalid in ["https:", "folder", "    ", "```rs\n", "~~~\n  "] {
+            assert!(!super::slash_allowed(invalid));
+        }
     }
 }

@@ -204,7 +204,7 @@ fn outdented(indent: &str) -> &str {
     &indent[..indent.len() - spaces.min(2)]
 }
 
-fn in_fenced_code(text: &str, end: usize) -> bool {
+pub(crate) fn in_fenced_code(text: &str, end: usize) -> bool {
     let mut fence: Option<(u8, usize)> = None;
     for raw_line in text[..end].split('\n') {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
