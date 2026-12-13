@@ -365,6 +365,28 @@ fn apply_theme(mode: ThemeMode, cx: &mut App) {
     });
 }
 
+fn pin_index(pins: &[PathBuf], path: &StdPath) -> Option<usize> {
+    if pins.is_empty() {
+        return None;
+    }
+    let identity = file_identity(path);
+    pins.iter()
+        .position(|pin| pin == path || file_identity(pin) == identity)
+}
+
+#[cfg(test)]
+mod pin_tests {
+    use super::{StdPath, pin_index};
+
+    #[test]
+    fn pins_follow_the_same_file_through_alternate_paths() {
+        let dir = StdPath::new(env!("CARGO_MANIFEST_DIR"));
+        let pins = [dir.join("Cargo.toml")];
+        assert_eq!(pin_index(&pins, &dir.join("src/../Cargo.toml")), Some(0));
+        assert_eq!(pin_index(&pins, &dir.join("src/main.rs")), None);
+    }
+}
+
 fn quick_open_item(path: &StdPath) -> CommandItem {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let folder = path.parent().map(StdPath::display);
@@ -3456,12 +3478,7 @@ impl Mdpeek {
     }
 
     fn toggle_pin(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let identity = file_identity(&path);
-        if let Some(index) = self
-            .pinned_paths
-            .iter()
-            .position(|p| p == &path || file_identity(p) == identity)
-        {
+        if let Some(index) = pin_index(&self.pinned_paths, &path) {
             self.pinned_paths.remove(index);
         } else {
             self.pinned_paths.insert(0, path);
@@ -3575,9 +3592,6 @@ impl Mdpeek {
         let file = self
             .active_document()
             .and_then(|doc| doc.read(cx).path.clone());
-        let pinned = file
-            .as_ref()
-            .is_some_and(|path| self.pinned_paths.contains(path));
         let dark = cx.theme().is_dark();
         Button::new("workspace-commands")
             .ghost()
@@ -3585,7 +3599,7 @@ impl Mdpeek {
             .icon(IconName::Ellipsis)
             .accessibility_label("More actions")
             .tooltip("More actions")
-            .dropdown_menu(move |mut menu, _, _| {
+            .dropdown_menu(move |mut menu, _, cx| {
                 menu = menu
                     .scrollable(true)
                     .menu("Command palette", Box::new(CommandPalette))
@@ -3595,6 +3609,9 @@ impl Mdpeek {
                     .menu("Open folder", Box::new(OpenFolder))
                     .menu("Quick open", Box::new(QuickOpen));
                 if let Some(path) = file.clone() {
+                    let pinned = owner
+                        .upgrade()
+                        .is_some_and(|app| pin_index(&app.read(cx).pinned_paths, &path).is_some());
                     let pin = owner.clone();
                     let copy = owner.clone();
                     menu = menu
@@ -3807,7 +3824,7 @@ impl Mdpeek {
         let document = self.space.documents[index].clone();
         if let Some(path) = document.read(cx).path.clone() {
             let app = owner.clone();
-            let label = if self.pinned_paths.contains(&path) {
+            let label = if pin_index(&self.pinned_paths, &path).is_some() {
                 "Unpin file"
             } else {
                 "Pin to sidebar"
