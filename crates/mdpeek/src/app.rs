@@ -8,6 +8,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
     StyledExt as _, Theme, ThemeMode, WindowExt as _,
@@ -325,6 +326,7 @@ fn apply_theme(mode: ThemeMode, cx: &mut App) {
         theme.foreground = color(0x20232e, 0xebeef6);
         theme.title_bar = color(0xf7f8fa, 0x232428);
         theme.sidebar = color(0xf7f8fa, 0x17181b);
+        theme.sidebar_border = color(0xc8cdd7, 0x484b55);
         theme.sidebar_foreground = theme.foreground;
         theme.popover = theme.title_bar;
         theme.popover_foreground = theme.foreground;
@@ -3739,6 +3741,10 @@ impl Mdpeek {
             .map(|doc| doc.read(cx))
             .filter(|doc| matches!(doc.kind, DocumentKind::PlainText | DocumentKind::Json));
         let text_options = text_doc.map(|doc| (doc.kind, doc.text_format));
+        let zoom = markdown
+            .or(text_doc)
+            .map(DocumentView::zoom)
+            .filter(|zoom| *zoom != 1. && width >= px(600.));
         let stats = markdown
             .or(text_doc)
             .filter(|_| width >= px(840.))
@@ -3810,6 +3816,19 @@ impl Mdpeek {
                         }),
                 )
             })
+            .when_some(zoom, |bar, zoom| {
+                bar.child(
+                    Button::new("reset-document-zoom")
+                        .ghost()
+                        .xsmall()
+                        .label(format!("{:.0}%", zoom * 100.))
+                        .tooltip("Reset zoom (Ctrl+0)")
+                        .accessibility_label(format!("{:.0}%, reset document zoom", zoom * 100.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.zoom_active(ZoomOperation::Reset, cx);
+                        })),
+                )
+            })
             .when(mode.is_some_and(|m| m != ViewMode::Preview), |bar| {
                 bar.child(self.format_menu(cx))
             })
@@ -3821,45 +3840,73 @@ impl Mdpeek {
     }
 
     fn render_tab_bar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
-        let warning = cx.theme().warning;
+        let compact = width < px(380.);
+        // Reserve space for the header controls before truncating the tab label.
+        let controls_width = if compact { px(232.) } else { px(256.) };
+        let documents = self.space.documents.iter().enumerate().map(|(index, doc)| {
+            let document = doc.read(cx);
+            let title = document.title();
+            let dirty = document.is_dirty();
+            let close = Button::new(("close-tab", index))
+                .ghost()
+                .small()
+                .icon(IconName::Close)
+                .when(index == self.space.active, |button| {
+                    button.text_color(cx.theme().primary_foreground)
+                })
+                .accessibility_label(format!("Close {title}"))
+                .tooltip(format!("Close {title}"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.close_tab(index, window, cx);
+                }));
+            Tab::new()
+                .ps(px(8.), cx)
+                .pe(px(2.), cx)
+                .gap_1()
+                .when(!compact && !dirty, |tab| {
+                    tab.prefix(Icon::new(IconName::FileText).small())
+                })
+                .when(dirty, |tab| {
+                    tab.prefix(
+                        div()
+                            .size(px(6.))
+                            .when(!compact, |dot| dot.mx_1())
+                            .rounded_full()
+                            .bg(cx.theme().warning),
+                    )
+                })
+                .aria_label(if dirty {
+                    format!("{title}, modified")
+                } else {
+                    title.to_string()
+                })
+                .label(title)
+                .suffix(close)
+        });
         let tabs = TabBar::new("documents")
             .w_full()
             .pill()
             .small()
             .menu(self.space.documents.len() > 1)
-            .max_width((width - px(190.)).clamp(px(78.), px(196.)))
+            .max_width((width - controls_width).clamp(px(68.), px(216.)))
             .track_scroll(&self.tab_scroll)
             .selected_index(self.space.active)
             .on_click(cx.listener(|this, index: &usize, window, cx| {
                 this.select_tab(*index, window, cx);
             }))
-            .children(self.space.documents.iter().map(|document| {
-                let document = document.read(cx);
-                let title = document.title();
-                let dirty = document.is_dirty();
-                Tab::new()
-                    .px_2()
-                    .gap_1p5()
-                    .prefix(Icon::new(IconName::FileText).small())
-                    .aria_label(if dirty {
-                        format!("{title}, modified")
-                    } else {
-                        title.to_string()
-                    })
-                    .label(title)
-                    .when(dirty, |tab| {
-                        tab.suffix(div().size(px(6.)).rounded_full().bg(warning))
-                    })
-            }))
-            .suffix(
-                Button::new("new-tab")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Plus)
-                    .accessibility_label("New tab")
-                    .tooltip("New tab (Ctrl+N)")
-                    .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
-            );
+            .children(documents)
+            .when(!compact, |tabs| {
+                tabs.suffix(
+                    Button::new("new-tab")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Plus)
+                        .accessibility_label("New tab")
+                        .tooltip("New tab (Ctrl+T)")
+                        .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
+                )
+            });
         let owner = cx.weak_entity();
         let clicked = Rc::new(Cell::new(None));
         let pointer = clicked.clone();
@@ -3988,6 +4035,8 @@ impl Mdpeek {
 
         v_flex()
             .w(Self::sidebar_width(width))
+            .border_e(px(1.), cx)
+            .border_color(cx.theme().sidebar_border)
             .flex_none()
             .min_h_0()
             .h_full()
@@ -4200,7 +4249,7 @@ impl Mdpeek {
             .overflow_hidden()
             .pt_1()
             .border_t_1()
-            .border_color(cx.theme().border)
+            .border_color(cx.theme().sidebar_border)
             .child(
                 v_flex()
                     .flex_1()

@@ -6,7 +6,7 @@
 
 **Read, write and review Markdown in native desktop windows.**
 
-[Download for Windows](https://github.com/sanketpatel32/Mdpeek/releases/download/v4.1.0/mdpeek-4.1.0-setup.exe) · [Portable Windows, Linux and Intel Mac](https://github.com/sanketpatel32/Mdpeek/releases/latest) · [Keyboard shortcuts](#keyboard-shortcuts)
+[Download for Windows](https://github.com/sanketpatel32/Mdpeek/releases/download/v4.2.0/mdpeek-4.2.0-setup.exe) · [Portable Windows, Linux and Intel Mac](https://github.com/sanketpatel32/Mdpeek/releases/latest) · [Keyboard shortcuts](#keyboard-shortcuts)
 
 </div>
 
@@ -81,7 +81,7 @@ cargo run -p mdpeek -- README.md path/to/workspace
 
 | Action | Shortcut |
 | --- | --- |
-| New document | `Ctrl+N` |
+| New document tab | `Ctrl+N` or `Ctrl+T` |
 | Open file | `Ctrl+O` |
 | Quick open | `Ctrl+P` |
 | Command palette | `Ctrl+Alt+P` |
@@ -97,7 +97,9 @@ cargo run -p mdpeek -- README.md path/to/workspace
 | Join line with next | `Ctrl+J` |
 | Bold / italic / inline code / link | `Ctrl+B` / `Ctrl+I` / ``Ctrl+` `` / `Ctrl+K` |
 | Strikethrough / quote | `Ctrl+Shift+X` / `Ctrl+Shift+.` |
-| Zoom in/out/reset | `Ctrl++` or `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+| Zoom in | `Ctrl++` or `Ctrl+=` |
+| Zoom out | `Ctrl+-` or `Ctrl+Shift+-` |
+| Reset zoom to 100% | `Ctrl+0` |
 | Document back/forward | `Alt+Left` / `Alt+Right` |
 | Settings | `Ctrl+,` |
 | Daily note | `Ctrl+Shift+D` |
@@ -105,7 +107,7 @@ cargo run -p mdpeek -- README.md path/to/workspace
 | Open folder | `Ctrl+Shift+E` |
 | Save | `Ctrl+S` |
 | Save as | `Ctrl+Alt+S` |
-| Close tab | `Ctrl+W` |
+| Close tab | `Ctrl+W` or `Ctrl+F4` |
 | Reopen closed tab | `Ctrl+Alt+T` |
 | Edit/preview Markdown | `Ctrl+E` |
 | Sidebar | `Ctrl+B` when the editor is not focused |
@@ -115,7 +117,8 @@ cargo run -p mdpeek -- README.md path/to/workspace
 | Reload | `Ctrl+R` |
 | Theme | `Ctrl+Shift+L` |
 | Export HTML/text/PDF | `Ctrl+Shift+H` / `Ctrl+Shift+T` / `Ctrl+Shift+P` |
-| Next/previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Next tab | `Ctrl+Tab` or `Ctrl+Page Down` |
+| Previous tab | `Ctrl+Shift+Tab` or `Ctrl+Page Up` |
 | Quit | `Ctrl+Q` or `Alt+F4` |
 
 ## Credits and contributing

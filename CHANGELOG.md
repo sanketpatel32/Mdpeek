@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-17
+
+- Close any document with the × on its tab. A divider separates Explorer from the document in both themes.
+- Use Ctrl+T to open a tab, Ctrl+F4 to close it, and Ctrl+Page Up or Ctrl+Page Down to switch tabs.
+- Zoom out with Ctrl+Minus or Ctrl+Shift+Minus. Click the zoom percentage in the header or press Ctrl+0 to return to 100%.
+
 ## [4.1.0] - 2026-12-17
 
 - PDFs fill the available width, offer a whole-page view and redraw at the display resolution when you zoom or resize.

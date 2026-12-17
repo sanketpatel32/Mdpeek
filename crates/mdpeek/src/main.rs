@@ -78,6 +78,7 @@ fn main() {
         let editor = Some("Mdpeek && !TerminalPane");
         cx.bind_keys([
             KeyBinding::new("ctrl-n", NewTab, editor),
+            KeyBinding::new("ctrl-t", NewTab, editor),
             KeyBinding::new("ctrl-o", OpenFile, editor),
             KeyBinding::new("alt-left", NavigateBack, editor),
             KeyBinding::new("alt-right", NavigateForward, editor),
@@ -85,6 +86,7 @@ fn main() {
             KeyBinding::new("ctrl-+", ZoomIn, editor),
             KeyBinding::new("ctrl-shift-=", ZoomIn, editor),
             KeyBinding::new("ctrl--", ZoomOut, editor),
+            KeyBinding::new("ctrl-_", ZoomOut, editor),
             KeyBinding::new("ctrl-0", ZoomReset, editor),
             KeyBinding::new("ctrl-,", OpenSettings, editor),
             KeyBinding::new("ctrl-p", QuickOpen, editor),
@@ -121,6 +123,7 @@ fn main() {
             KeyBinding::new("ctrl-s", Save, editor),
             KeyBinding::new("ctrl-alt-s", SaveAs, editor),
             KeyBinding::new("ctrl-w", CloseTab, editor),
+            KeyBinding::new("ctrl-f4", CloseTab, editor),
             KeyBinding::new("ctrl-e", ToggleEdit, editor),
             KeyBinding::new("ctrl-b", ToggleSidebar, editor),
             KeyBinding::new("ctrl-shift-l", ToggleTheme, editor),
@@ -131,6 +134,8 @@ fn main() {
             KeyBinding::new("ctrl-shift-p", ExportPdf, editor),
             KeyBinding::new("ctrl-tab", NextTab, editor),
             KeyBinding::new("ctrl-shift-tab", PreviousTab, editor),
+            KeyBinding::new("ctrl-pagedown", NextTab, editor),
+            KeyBinding::new("ctrl-pageup", PreviousTab, editor),
             KeyBinding::new("ctrl-q", Quit, editor),
             KeyBinding::new("ctrl-shift-`", ToggleTerminal, Some("Mdpeek")),
             // Windows GPUI emits a tilde and clears Shift for this key.
