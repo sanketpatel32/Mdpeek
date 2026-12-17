@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-17
+
+- PDFs fill the available width, offer a whole-page view and redraw at the display resolution when you zoom or resize.
+- Create plain text and JSON files from the command palette. Jump to paragraphs and nested JSON keys from the sidebar.
+- Validate, format or minify JSON from the header. Invalid input stays intact and the editor jumps to the error.
+- Preserve UTF-8 and BOM-marked UTF-16 text and JSON files, including Windows line endings, when editing or replacing across files.
+- Open text, log, JSON and PDF files with MDpeek from the Windows Open with menu.
+- Updated GPUI Kit to 1.0 and refreshed the PDF, spreadsheet and Windows update libraries.
+
 ## [4.0.1] - 2026-12-13
 
 - Markdown now fills the window by default. Switch widths from the view menu or keep a previously saved width.

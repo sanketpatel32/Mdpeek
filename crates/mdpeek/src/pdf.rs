@@ -47,9 +47,8 @@ pub struct PdfDocument {
 }
 
 const MAX_FILE_BYTES: u64 = 64 << 20;
-const MAX_RENDER_PIXELS: f32 = 3_000_000.0;
-const MAX_RENDER_EDGE: f32 = 2400.0;
-const RENDER_SCALE: f32 = 2.0;
+const MAX_RENDER_PIXELS: f32 = 6_000_000.0;
+pub const MAX_RENDER_EDGE: f32 = 4096.0;
 pub const INK_WIDTH: f32 = 2.5;
 pub const NOTE_SIZE: f32 = 18.0;
 pub const INK_COLOR: u32 = 0xd73747;
@@ -128,8 +127,8 @@ impl PdfDocument {
             .unwrap_or_default()
     }
 
-    /// Render one page at up to 2x resolution, with a bounded bitmap.
-    pub fn render_page(&self, index: usize) -> anyhow::Result<PdfPage> {
+    /// Render at the requested physical width, bounded on both dimensions and area.
+    pub fn render_page(&self, index: usize, width: u32) -> anyhow::Result<PdfPage> {
         // Hayro retains decoded streams on its page objects. Discard the parser
         // after rendering so browsing a long PDF doesn't accumulate these streams.
         let pdf = parse_pdf(self.bytes.clone(), &self.path)?;
@@ -142,7 +141,7 @@ impl PdfDocument {
                 && page_height >= 1.0,
             "page has invalid dimensions"
         );
-        let scale = RENDER_SCALE
+        let scale = (width as f32 / page_width)
             .min(MAX_RENDER_EDGE / page_width.max(page_height))
             .min((MAX_RENDER_PIXELS / (page_width * page_height)).sqrt());
         anyhow::ensure!(
@@ -258,7 +257,7 @@ impl Annotation {
         };
         let [_, r, g, b] = INK_COLOR.to_be_bytes();
         let ink = [r, g, b].map(|component| f64::from(component) / 255.);
-        let real = |value: f64| Object::Real(((value * 100.0).round() / 100.0) as f32);
+        let real = |value: f64| Object::Real((value * 100.0).round() / 100.0);
         let (rect, mut dict, content, resources) = match self {
             Self::Ink(stroke) => {
                 let points: Vec<Point> = stroke.iter().map(|&point| user(point)).collect();
@@ -549,11 +548,13 @@ mod tests {
         write_pdf(&path, None, 0, vec![]);
         let document = PdfDocument::open(&path).unwrap();
         assert_eq!(document.page_count(), 1);
-        let page = document.render_page(0).unwrap();
+        let page = document.render_page(0, 400).unwrap();
         assert_eq!((page.width, page.height), (400, 200));
         assert_eq!(page.bgra.len(), 400 * 200 * 4);
         assert_eq!(&page.bgra[..4], &[0, 0, 255, 255]);
-        assert!(document.render_page(1).is_err());
+        let zoomed = document.render_page(0, 1600).unwrap();
+        assert_eq!((zoomed.width, zoomed.height), (1600, 800));
+        assert!(document.render_page(1, 400).is_err());
 
         std::fs::write(dir.join("empty.pdf"), b"").unwrap();
         std::fs::write(dir.join("damaged.pdf"), b"%PDF-1.4 nonsense").unwrap();
@@ -576,8 +577,11 @@ mod tests {
             Object::Array(vec![0.into(), 0.into(), 10_000.into(), 10_000.into()]),
         );
         document.save(&path).unwrap();
-        let page = PdfDocument::open(&path).unwrap().render_page(0).unwrap();
-        assert!(u32::from(page.width) * u32::from(page.height) <= 3_010_000);
+        let page = PdfDocument::open(&path)
+            .unwrap()
+            .render_page(0, 10000)
+            .unwrap();
+        assert!(u32::from(page.width) * u32::from(page.height) <= 6_010_000);
         assert_eq!(
             page.bgra.len(),
             usize::from(page.width) * usize::from(page.height) * 4
@@ -676,7 +680,7 @@ mod tests {
         }
 
         let reopened = PdfDocument::open(&copy).unwrap();
-        reopened.render_page(0).unwrap();
+        reopened.render_page(0, 400).unwrap();
         assert_eq!(reopened.page_notes(0), ["Review this (café)"]);
         assert!(document.save_copy(&source, &annotations).is_err());
         let alias = dir.join("hardlink.pdf");
@@ -730,7 +734,7 @@ mod tests {
                 "rotate {rotate}"
             );
             if rotate == 90 {
-                let page = document.render_page(0).unwrap();
+                let page = document.render_page(0, 100).unwrap();
                 assert_eq!((page.width, page.height), (100, 200));
             }
         }

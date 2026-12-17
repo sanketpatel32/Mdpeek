@@ -41,7 +41,7 @@ jobs:
           fi
           echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
 
@@ -67,12 +67,14 @@ jobs:
 
       - name: Download NSIS updater plugin
         if: runner.os == 'Windows'
-        shell: bash
+        shell: pwsh
         run: |
-          mkdir -p packaging/windows/plugins
-          curl -L -o packaging/windows/plugins/nsis_tauri_utils.dll \
-            https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.5.3/nsis_tauri_utils.dll
-          echo "5ba143b5db4a87d32d6e7802e033330aae56cbceabe0d1e3ba41948385ad4709  packaging/windows/plugins/nsis_tauri_utils.dll" | sha256sum -c -
+          $archive = Join-Path $env:RUNNER_TEMP 'nsis_tauri_utils.zip'
+          Invoke-WebRequest 'https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.6.1/nsis_tauri_utils.zip' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '83aede92017ac290a7f2bd606b01950cab2c0e88093d5f2dc9d2ae83bd94db96') {
+            throw 'NSIS plugin checksum mismatch'
+          }
+          Expand-Archive $archive -DestinationPath "$env:RUNNER_TEMP/nsis_tauri_utils"
 
       - name: Package Windows binary and installer
         if: runner.os == 'Windows'
@@ -85,7 +87,7 @@ jobs:
           Copy-Item "target/${{ env.TARGET }}/release/mdpeek.exe" "nsis-build/mdpeek.exe"
           Copy-Item "packaging/windows/icon.ico" "nsis-build/icon.ico"
           Copy-Item "packaging/windows/mdpeek.nsi" "nsis-build/mdpeek.nsi"
-          Copy-Item "packaging/windows/plugins/nsis_tauri_utils.dll" "nsis-build/plugins/nsis_tauri_utils.dll"
+          Copy-Item "$env:RUNNER_TEMP/nsis_tauri_utils/Plugins/x86-unicode/nsis_tauri_utils.dll" "nsis-build/plugins/nsis_tauri_utils.dll"
           Push-Location nsis-build
           $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
           if (-not $makensis) { $makensis = "C:\Program Files (x86)\NSIS\makensis.exe" }
@@ -118,7 +120,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           VERSION='${{ steps.ver.outputs.version }}'
-          npx --yes @tauri-apps/cli@2.12.6 signer sign --app-version "$VERSION" "artifacts/mdpeek-$VERSION-setup.exe"
+          npx --yes @tauri-apps/cli@2.13.1 signer sign --app-version "$VERSION" "artifacts/mdpeek-$VERSION-setup.exe"
 
       - name: Build Windows updater manifest
         if: runner.os == 'Windows'
@@ -141,7 +143,7 @@ jobs:
 
       - name: Upload packages
         if: github.event_name == 'push'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mdpeek-${{ env.ASSET_OS }}
           path: artifacts/*
@@ -163,8 +165,8 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       RELEASE_TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: mdpeek-*
           path: artifacts

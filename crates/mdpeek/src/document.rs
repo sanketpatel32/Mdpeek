@@ -35,7 +35,7 @@ use crate::{
     spreadsheet::{Sheet, Workbook},
 };
 
-const MAX_TEXT_BYTES: u64 = 32 * 1024 * 1024;
+use crate::text_file::{MAX_TEXT_BYTES, TextFormat, read_text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentKind {
@@ -60,10 +60,10 @@ impl DocumentKind {
 
         match extension.as_str() {
             "md" | "markdown" | "mdx" => Self::Markdown,
-            "txt" | "log" => Self::PlainText,
+            "txt" | "log" | "text" => Self::PlainText,
             "csv" | "tsv" => Self::Csv,
             "xlsx" => Self::Xlsx,
-            "json" => Self::Json,
+            "json" | "geojson" | "webmanifest" => Self::Json,
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif" => Self::Image,
             "pdf" => Self::Pdf,
             "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "css" | "scss" | "less" | "html"
@@ -176,6 +176,78 @@ pub struct Outline {
     pub tasks: Vec<OutlineEntry>,
 }
 
+// Keep the sidebar cheap even when the document is a generated log or API response.
+const OUTLINE_LIMIT: usize = 150;
+
+fn text_outline(text: &str) -> Outline {
+    let mut outline = Outline::default();
+    let mut start = 0;
+    let mut blank = true;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if blank && !trimmed.is_empty() {
+            outline.headings.push(OutlineEntry {
+                level: 1,
+                title: trimmed.chars().take(80).collect(),
+                source: start..start + line.len(),
+            });
+            if outline.headings.len() == OUTLINE_LIMIT {
+                break;
+            }
+        }
+        blank = trimmed.is_empty();
+        start += line.len();
+    }
+    outline
+}
+
+fn json_outline(text: &str) -> Outline {
+    // Walk strings, not a deserialized map. Repeated keys need distinct byte offsets.
+    let mut outline = Outline::default();
+    let mut depth = 0usize;
+    let mut start: Option<usize> = None;
+    let mut escaped = false;
+    for (i, byte) in text.bytes().enumerate() {
+        if let Some(open) = start {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                start = None;
+                if depth <= 4 && text[i + 1..].trim_start().starts_with(':') {
+                    let raw = &text[open..=i];
+                    let title = if raw.len() <= 256 {
+                        serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw.to_owned())
+                    } else {
+                        raw.chars().take(80).collect()
+                    };
+                    outline.headings.push(OutlineEntry {
+                        level: depth.max(1) as u8,
+                        title: if title.trim().is_empty() {
+                            "\"\"".into()
+                        } else {
+                            title.escape_debug().to_string()
+                        },
+                        source: open..i + 1,
+                    });
+                    if outline.headings.len() == OUTLINE_LIMIT {
+                        break;
+                    }
+                }
+            }
+        } else {
+            match byte {
+                b'"' => start = Some(i),
+                b'{' | b'[' => depth = depth.saturating_add(1),
+                b'}' | b']' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+    outline
+}
+
 fn collect_open_tasks(node: &Node, tasks: &mut Vec<OutlineEntry>) {
     if let Node::ListItem(item) = node
         && item.checked == Some(false)
@@ -249,6 +321,7 @@ pub struct DocumentView {
     stats: OnceCell<DocumentStats>,
     mode: ViewMode,
     saved_value: String,
+    pub text_format: TextFormat,
     dirty: bool,
     pdf: Option<Entity<PdfView>>,
     workbook: Option<Workbook>,
@@ -281,6 +354,7 @@ impl DocumentView {
         let DocumentSource {
             kind,
             text: content,
+            text_format,
             workbook,
         } = source;
         let language = kind.language(path.as_deref());
@@ -361,6 +435,7 @@ impl DocumentView {
             outline: OnceCell::new(),
             stats: OnceCell::new(),
             saved_value: content,
+            text_format,
             dirty: false,
             pdf,
             workbook,
@@ -387,16 +462,18 @@ impl DocumentView {
         }
     }
 
-    pub fn untitled(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::untitled_with(String::new(), window, cx)
-    }
-
-    pub fn untitled_with(text: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn untitled_with(
+        kind: DocumentKind,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self::new(
             None,
             DocumentSource {
-                kind: DocumentKind::Markdown,
+                kind,
                 text,
+                text_format: TextFormat::default(),
                 workbook: None,
             },
             window,
@@ -409,7 +486,11 @@ impl DocumentView {
             .as_ref()
             .and_then(|path| path.file_name())
             .and_then(|name| name.to_str())
-            .unwrap_or("Untitled")
+            .unwrap_or(match self.kind {
+                DocumentKind::PlainText => "Untitled.txt",
+                DocumentKind::Json => "Untitled.json",
+                _ => "Untitled",
+            })
             .to_string()
             .into()
     }
@@ -483,8 +564,14 @@ impl DocumentView {
     }
 
     pub fn outline(&self, cx: &App) -> &Outline {
-        self.outline
-            .get_or_init(|| markdown_outline(self.kind, self.editor.read(cx).value().as_ref()))
+        self.outline.get_or_init(|| {
+            let source = self.editor.read(cx).value();
+            match self.kind {
+                DocumentKind::PlainText => text_outline(&source),
+                DocumentKind::Json => json_outline(&source),
+                _ => markdown_outline(self.kind, &source),
+            }
+        })
     }
 
     pub fn reveal_heading(
@@ -524,6 +611,9 @@ impl DocumentView {
     fn refresh_preview(&mut self, value: &str, cx: &mut Context<Self>) {
         self.outline.take();
         self.stats.take();
+        if self.kind != DocumentKind::Markdown {
+            return;
+        }
         let preview_source = renderable_source(self.kind, value);
         self.preview
             .update(cx, |preview, cx| preview.set_text(&preview_source, cx));
@@ -784,14 +874,31 @@ impl DocumentView {
         cx.notify();
     }
 
-    pub fn format_json(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+    pub fn json_action(
+        &mut self,
+        action: JsonAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<&'static str> {
         anyhow::ensure!(self.kind == DocumentKind::Json, "Open a JSON file first");
-        let source = self.value(cx);
-        let formatted = pretty_json(&source)?;
-        if formatted != source {
-            self.replace_range(0..source.len(), formatted, window, cx);
+        let source = self.editor.read(cx).value();
+        if let Err(error) = validate_json(&source) {
+            self.reveal_offset(json_error_offset(&source, &error), window, cx);
+            return Err(error.into());
         }
-        Ok(())
+        if action == JsonAction::Validate {
+            return Ok("Valid JSON");
+        }
+        let formatted = rewrite_json(&source, action == JsonAction::Minify)?;
+        if formatted != source.as_ref() {
+            self.replace_range(0..source.len(), formatted, window, cx);
+            self.reveal_offset(0, window, cx);
+        }
+        Ok(if action == JsonAction::Minify {
+            "JSON minified"
+        } else {
+            "JSON formatted"
+        })
     }
 
     fn set_sheet(&mut self, sheet: Result<Sheet>, window: &mut Window, cx: &mut Context<Self>) {
@@ -845,13 +952,19 @@ impl DocumentView {
                 || file_identity(original) == file_identity(&path)
                 || same_file::is_same_file(original, &path).unwrap_or(false)
         }) {
-            check_disk_version(&path, &self.saved_value)?;
+            check_disk_version(&path, &self.text_format.encode(&self.saved_value))?;
         }
         let value = self.value(cx);
         if self.version_history_setting && kind == DocumentKind::Markdown {
             let _ = crate::history::record_previous_version(&path, &value, force_version);
         }
-        std::fs::write(&path, &value)?;
+        let format = if matches!(kind, DocumentKind::PlainText | DocumentKind::Json) {
+            self.text_format
+        } else {
+            TextFormat::default()
+        };
+        std::fs::write(&path, format.encode(&value))?;
+        self.text_format = format;
         if kind != self.kind {
             self.kind = kind;
             if kind != DocumentKind::Markdown {
@@ -905,7 +1018,9 @@ impl DocumentView {
             return Ok(());
         }
         let content = if self.kind.is_text_editable() {
-            read_text(&path)?
+            let (text, format) = read_text(&path)?;
+            self.text_format = format;
+            text
         } else {
             String::new()
         };
@@ -1168,30 +1283,6 @@ impl DocumentView {
             .py_0p5()
             .border_b_1()
             .border_color(cx.theme().border)
-            .when(self.kind == DocumentKind::Json, |bar| {
-                bar.child(
-                    Button::new("format-json")
-                        .ghost()
-                        .xsmall()
-                        .label("Format JSON")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let result = this.format_json(window, cx);
-                            if let Some(owner) = this.owner.clone() {
-                                let message = result
-                                    .map(|()| "JSON formatted".to_string())
-                                    .unwrap_or_else(|error| {
-                                        format!("Could not format JSON: {error}")
-                                    });
-                                window.defer(cx, move |window, cx| {
-                                    _ = owner.update(cx, |app, cx| {
-                                        app.set_status(message, cx);
-                                        app.focus_active(window, cx);
-                                    });
-                                });
-                            }
-                        })),
-                )
-            })
             .when(self.kind == DocumentKind::Csv, |bar| {
                 let label = if self.is_preview_only() {
                     "Edit source"
@@ -1256,16 +1347,15 @@ impl DocumentView {
 
     fn render_editor(&self, compact: bool, cx: &App) -> impl IntoElement {
         let background = cx.theme().background;
+        let writing = matches!(self.kind, DocumentKind::Markdown | DocumentKind::PlainText);
         let editor_state = self.editor.clone();
         div()
             .size_full()
             .bg(background)
-            .when(self.kind == DocumentKind::Markdown, |view| {
+            .when(writing, |view| {
                 view.pt_6().px(if compact { px(8.) } else { px(20.) })
             })
-            .when(self.kind != DocumentKind::Markdown, |view| {
-                view.pt_3().px_1()
-            })
+            .when(!writing, |view| view.pt_3().px_1())
             .when(self.kind == DocumentKind::Markdown, |element| {
                 element.capture_action(move |action: &Enter, window, cx| {
                     if crate::markdown_editing::continue_markdown_list(
@@ -1281,11 +1371,10 @@ impl DocumentView {
             .child(
                 Editor::new(&self.editor)
                     .h(relative(1.))
-                    .text_size(px(if self.kind == DocumentKind::Markdown {
-                        15.
-                    } else {
-                        14.
-                    } * self.zoom))
+                    .when(self.kind == DocumentKind::PlainText, |editor| {
+                        editor.font_family(cx.theme().font_family.clone())
+                    })
+                    .text_size(px(if writing { 15. } else { 14. } * self.zoom))
                     .line_height(relative(1.55))
                     .p_0()
                     .border_0()
@@ -1593,6 +1682,13 @@ impl DocumentView {
         let stats = self
             .stats
             .get_or_init(|| DocumentStats::count(self.editor.read(cx).value().as_ref()));
+        if self.kind == DocumentKind::Json {
+            let lines = stats.lines.max(1);
+            return (
+                format!("{lines} {}", if lines == 1 { "line" } else { "lines" }),
+                format!("{} characters", stats.chars),
+            );
+        }
         (
             format!("{} words", stats.words),
             format!(
@@ -1720,9 +1816,7 @@ impl Render for DocumentView {
                 )
             })
             .when(
-                self.kind == DocumentKind::Json
-                    || self.kind == DocumentKind::Csv
-                    || self.workbook.is_some(),
+                self.kind == DocumentKind::Csv || self.workbook.is_some(),
                 |surface| surface.child(self.render_file_actions(cx)),
             )
             .child(
@@ -1732,9 +1826,14 @@ impl Render for DocumentView {
                     .overflow_hidden()
                     .child(self.render_content(compact, cx)),
             )
-            .when(!bare && self.kind != DocumentKind::Markdown, |surface| {
-                surface.child(self.render_status(compact, cx))
-            })
+            .when(
+                !bare
+                    && !matches!(
+                        self.kind,
+                        DocumentKind::Markdown | DocumentKind::PlainText | DocumentKind::Json
+                    ),
+                |surface| surface.child(self.render_status(compact, cx)),
+            )
             .into_any_element()
     }
 }
@@ -1860,20 +1959,38 @@ fn csv_sheet(path: Option<&Path>, source: &str) -> Result<Sheet> {
     Sheet::delimited(source, delimiter)
 }
 
-fn pretty_json(source: &str) -> Result<String> {
+#[derive(Clone, Copy, PartialEq)]
+pub enum JsonAction {
+    Validate,
+    Format,
+    Minify,
+}
+
+fn validate_json(source: &str) -> serde_json::Result<()> {
+    serde_json::from_str::<serde::de::IgnoredAny>(source).map(|_| ())
+}
+
+fn json_error_offset(source: &str, error: &serde_json::Error) -> usize {
+    if error.is_eof() {
+        return source.len();
+    }
+    let start: usize = source
+        .split_inclusive('\n')
+        .take(error.line().saturating_sub(1))
+        .map(str::len)
+        .sum();
+    source.floor_char_boundary((start + error.column().saturating_sub(1)).min(source.len()))
+}
+
+// Called only after validation, so nested delimiters are balanced.
+fn rewrite_json(source: &str, compact: bool) -> Result<String> {
     anyhow::ensure!(
         source.len() <= MAX_TEXT_BYTES as usize,
         "JSON is too large to format"
     );
-    let text = source.strip_prefix('\u{feff}').unwrap_or(source);
-    serde_json::from_str::<serde::de::IgnoredAny>(text)?;
-
-    // Change whitespace only, keeping duplicate keys and exact number and string spellings.
+    // Re-serializing a map would discard duplicate keys and change number spellings.
     let mut result = String::with_capacity(source.len());
-    if source.len() != text.len() {
-        result.push('\u{feff}');
-    }
-    let mut chars = text.chars().peekable();
+    let mut chars = source.chars().peekable();
     let mut depth = 0;
     let mut previous = ' ';
     let mut quoted = false;
@@ -1891,6 +2008,11 @@ fn pretty_json(source: &str) -> Result<String> {
             continue;
         }
         if ch.is_ascii_whitespace() {
+            continue;
+        }
+        if compact {
+            result.push(ch);
+            quoted = ch == '"';
             continue;
         }
         if matches!(ch, '}' | ']') {
@@ -1929,7 +2051,9 @@ fn pretty_json(source: &str) -> Result<String> {
         result.len() < MAX_TEXT_BYTES as usize,
         "formatted JSON is too large"
     );
-    result.push('\n');
+    if !compact || source.ends_with('\n') {
+        result.push('\n');
+    }
     Ok(result)
 }
 
@@ -1976,7 +2100,7 @@ fn decode_wiki_target(encoded: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn check_disk_version(path: &Path, saved: &str) -> Result<()> {
+fn check_disk_version(path: &Path, saved: &[u8]) -> Result<()> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -1985,38 +2109,23 @@ fn check_disk_version(path: &Path, saved: &str) -> Result<()> {
     let mut bytes = Vec::new();
     file.take(saved.len() as u64 + 1).read_to_end(&mut bytes)?;
     anyhow::ensure!(
-        bytes == saved.as_bytes(),
+        bytes == saved,
         "the file changed on disk. Use Save As to keep your edits separately"
     );
     Ok(())
 }
 
 pub struct DocumentSource {
+    text_format: TextFormat,
     kind: DocumentKind,
     text: String,
     workbook: Option<(Workbook, Sheet)>,
 }
 
-fn read_text(path: &Path) -> Result<String> {
-    let size = std::fs::metadata(path)?.len();
-    anyhow::ensure!(
-        size <= MAX_TEXT_BYTES,
-        "file is too large to edit ({size} bytes, limit is {MAX_TEXT_BYTES})"
-    );
-    let mut text = String::new();
-    std::fs::File::open(path)?
-        .take(MAX_TEXT_BYTES + 1)
-        .read_to_string(&mut text)?;
-    anyhow::ensure!(
-        text.len() as u64 <= MAX_TEXT_BYTES,
-        "file is too large to edit"
-    );
-    Ok(text)
-}
-
 pub fn read_document(path: &Path) -> Result<DocumentSource> {
     let kind = DocumentKind::from_path(path);
     let mut source = DocumentSource {
+        text_format: TextFormat::default(),
         kind,
         text: String::new(),
         workbook: None,
@@ -2026,7 +2135,7 @@ pub fn read_document(path: &Path) -> Result<DocumentSource> {
         let sheet = workbook.sheet(0)?;
         source.workbook = Some((workbook, sheet));
     } else if kind.is_text_editable() {
-        source.text = read_text(path)?;
+        (source.text, source.text_format) = read_text(path)?;
     }
     Ok(source)
 }
@@ -2069,9 +2178,44 @@ mod tests {
     fn json_formatting_changes_only_whitespace() {
         let source = r#"{"b":9007199254740993,"b":1e+99,"a":["x\"y",{},[]]}"#;
         let expected = "{\n  \"b\": 9007199254740993,\n  \"b\": 1e+99,\n  \"a\": [\n    \"x\\\"y\",\n    {},\n    []\n  ]\n}\n";
-        assert_eq!(super::pretty_json(source).unwrap(), expected);
-        assert_eq!(super::pretty_json(expected).unwrap(), expected);
-        assert!(super::pretty_json("{\"a\":,}").is_err());
+        assert_eq!(super::rewrite_json(source, false).unwrap(), expected);
+        assert_eq!(super::rewrite_json(expected, false).unwrap(), expected);
+        assert!(super::validate_json("{\"a\":,}").is_err());
+    }
+
+    #[test]
+    fn text_and_json_outlines_use_original_byte_offsets() {
+        let text = "First\ncontinued\n\nRésumé\n\n  Final";
+        let paragraphs = super::text_outline(text).headings;
+        assert_eq!(paragraphs.len(), 3);
+        assert_eq!(&text[paragraphs[1].source.clone()], "Résumé\n");
+        let json = r#"{"a":"\"fake\":{","a":{"日":1},"end":false}"#;
+        let keys = super::json_outline(json).headings;
+        assert_eq!(
+            keys.iter()
+                .map(|entry| entry.title.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "a", "日", "end"]
+        );
+        assert_eq!(keys[2].level, 2);
+        assert_eq!(&json[keys[2].source.clone()], r#""日""#);
+        assert_ne!(keys[0].source, keys[1].source);
+    }
+
+    #[test]
+    fn json_minification_preserves_escapes_duplicates_and_precision() {
+        let original = r#"{ "α" : "a \" b", "α" : [ 1.00e+23, 9007199254740993 ] }"#;
+        super::validate_json(original).unwrap();
+        assert_eq!(
+            super::rewrite_json(original, true).unwrap(),
+            r#"{"α":"a \" b","α":[1.00e+23,9007199254740993]}"#
+        );
+        let invalid = "{\n  \"café\": ]\n}";
+        let err = super::validate_json(invalid).unwrap_err();
+        assert_eq!(&invalid[super::json_error_offset(invalid, &err)..], "]\n}");
+        for bad in ["[1,]", "true false", r#"{"s":"\q"}"#, "01"] {
+            assert!(super::validate_json(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -2089,11 +2233,11 @@ mod outline_tests {
     fn saving_rejects_a_stale_buffer_even_when_the_file_length_matches() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(check_disk_version(&path, &saved).is_ok());
+        assert!(check_disk_version(&path, saved.as_bytes()).is_ok());
         let stale = saved.replacen("[package]", "[options]", 1);
         assert_ne!(stale, saved);
         assert_eq!(stale.len(), saved.len());
-        assert!(check_disk_version(&path, &stale).is_err());
+        assert!(check_disk_version(&path, stale.as_bytes()).is_err());
     }
 
     #[test]

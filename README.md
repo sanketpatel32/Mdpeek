@@ -6,7 +6,7 @@
 
 **Read, write and review Markdown in native desktop windows.**
 
-[Download for Windows](https://github.com/sanketpatel32/Mdpeek/releases/download/v4.0.1/mdpeek-4.0.1-setup.exe) · [Portable Windows, Linux and Intel Mac](https://github.com/sanketpatel32/Mdpeek/releases/latest) · [Keyboard shortcuts](#keyboard-shortcuts)
+[Download for Windows](https://github.com/sanketpatel32/Mdpeek/releases/download/v4.1.0/mdpeek-4.1.0-setup.exe) · [Portable Windows, Linux and Intel Mac](https://github.com/sanketpatel32/Mdpeek/releases/latest) · [Keyboard shortcuts](#keyboard-shortcuts)
 
 </div>
 
@@ -34,11 +34,19 @@ Open a Markdown file and the preview uses the available width. The current view 
 
 **Choose what persists.** Settings (`Ctrl+,`) control autosave, local Markdown history, word wrap, line numbers and updates. Installer-based Windows builds check for signed updates by default. Session restore remembers saved files, positions and Markdown view modes. Save untitled notes before quitting.
 
+## Work with text and JSON
+
+Open a file or choose **New text file** or **New JSON file** from the command palette. The **Text** and **JSON** menus show the file encoding and line endings, with controls for word wrap, line numbers and zoom. MDpeek preserves UTF-8, UTF-8 with BOM, and BOM-marked UTF-16 LE and BE files, including Windows line endings.
+
+Use the sidebar to jump between paragraphs or JSON keys. It lists up to 150 entries and follows four levels of JSON nesting. Choose **Validate JSON** to jump to the first error. **Format JSON** and **Minify JSON** change whitespace while preserving duplicate keys, key order, escapes and exact numbers. Save when you're ready.
+
 ## Annotate a PDF
 
 Open a PDF from the explorer, **Open File**, or **Quick Open**. Use **Draw** for freehand lines, **Highlight** to drag over an area, or **Note** to put a comment on the page. **Undo** removes the latest annotation on the current page. **Save copy** writes a separate PDF with the annotations and preserves the original. Use the arrow keys or **Page Up** and **Page Down** to change pages, and press **N** in the viewer to add a note at the center of the page.
 
-Mdpeek renders one page at a time and frees the page image when you switch tabs. The viewer supports unencrypted PDFs up to 64 MiB.
+Pages fill the available width by default. Select **Fit page** to see the whole sheet or **Fit width** to return to full width. Zoom with **+** and **−**. MDpeek redraws the page for your display scale after you zoom or resize, with a six-megapixel limit per page.
+
+MDpeek renders one page at a time and frees the page image when you switch tabs. The viewer supports unencrypted PDFs up to 64 MiB.
 
 ## Build and run
 
