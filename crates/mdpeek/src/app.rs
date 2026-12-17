@@ -26,7 +26,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
-use crate::document::{DocumentKind, DocumentView, ViewMode, read_document};
+use crate::document::{DocumentKind, DocumentView, JsonAction, ViewMode, read_document};
 use crate::export::{
     markdown_to_html_document, markdown_to_html_document_with_base, markdown_to_pdf,
     markdown_to_plain_text,
@@ -246,6 +246,8 @@ fn command_palette_entries() -> Vec<(&'static str, &'static str)> {
         ("New from template", ""),
         ("Save as template", ""),
         ("Pin or unpin current file", ""),
+        ("New text file", ""),
+        ("New JSON file", ""),
     ]
 }
 
@@ -762,7 +764,11 @@ impl Mdpeek {
     }
 
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let document = cx.new(|cx| DocumentView::untitled(window, cx));
+        self.new_file(DocumentKind::Markdown, window, cx);
+    }
+
+    fn new_file(&mut self, kind: DocumentKind, window: &mut Window, cx: &mut Context<Self>) {
+        let document = cx.new(|cx| DocumentView::untitled_with(kind, String::new(), window, cx));
         self.add_document(document, window, cx);
         self.sync_explorer_selection(cx);
         self.focus_active(window, cx);
@@ -2166,6 +2172,8 @@ impl Mdpeek {
                     self.set_status("Save the file before pinning it", cx);
                 }
             }
+            62 => self.new_file(DocumentKind::PlainText, window, cx),
+            63 => self.new_file(DocumentKind::Json, window, cx),
             _ => {}
         }
     }
@@ -2305,7 +2313,8 @@ impl Mdpeek {
             chrono::Local::now(),
         );
         let document = cx.new(|cx| {
-            let mut document = DocumentView::untitled_with(content, window, cx);
+            let mut document =
+                DocumentView::untitled_with(DocumentKind::Markdown, content, window, cx);
             document.set_mode(ViewMode::Edit, cx);
             document
         });
@@ -3145,7 +3154,7 @@ impl Mdpeek {
             if !canonical_path.starts_with(&canonical_root) {
                 continue;
             }
-            let Ok(content) = std::fs::read_to_string(&path) else {
+            let Ok((content, format)) = crate::text_file::read_text(&path) else {
                 continue;
             };
             let result = crate::workspace::apply_replacements(
@@ -3157,7 +3166,7 @@ impl Mdpeek {
             if result.count == 0 {
                 continue;
             }
-            match write_file_atomically(&path, &result.result) {
+            match write_file_atomically(&path, format.encode(&result.result)) {
                 Ok(()) => {
                     files_changed += 1;
                     replacements += result.count;
@@ -3587,6 +3596,81 @@ impl Mdpeek {
             })
     }
 
+    fn text_menu(
+        &self,
+        kind: DocumentKind,
+        format: crate::text_file::TextFormat,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let owner = cx.weak_entity();
+        let json = kind == DocumentKind::Json;
+        let wrap = self.settings.editor_word_wrap;
+        let numbers = self.settings.editor_line_numbers;
+        Button::new("text-options")
+            .ghost()
+            .small()
+            .label(if json { "JSON" } else { "Text" })
+            .child(IconName::ChevronDown)
+            .tooltip("Document tools and editor settings")
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.scrollable(true).label(format!(
+                    "{} · {}",
+                    format.label(),
+                    format.line_ending()
+                ));
+                if json {
+                    for (label, action) in [
+                        ("Validate JSON", JsonAction::Validate),
+                        ("Format JSON", JsonAction::Format),
+                        ("Minify JSON", JsonAction::Minify),
+                    ] {
+                        let owner = owner.clone();
+                        menu =
+                            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                                _ = owner.update(cx, |app, cx| {
+                                    if let Some(doc) = app.active_document() {
+                                        let result = doc.update(cx, |doc, cx| {
+                                            doc.json_action(action, window, cx)
+                                        });
+                                        match result {
+                                            Ok(message) => app.set_status(message, cx),
+                                            Err(error) => {
+                                                app.set_status(format!("JSON · {error}"), cx)
+                                            }
+                                        }
+                                        app.focus_active(window, cx);
+                                    }
+                                });
+                            }));
+                    }
+                    menu = menu.separator();
+                }
+                menu = menu
+                    .menu("Go to line", Box::new(GoToLine))
+                    .separator()
+                    .label("Editor settings");
+                for (label, setting, checked) in [
+                    ("Word wrap", SettingsToggle::WordWrap, wrap),
+                    ("Line numbers", SettingsToggle::LineNumbers, numbers),
+                ] {
+                    let owner = owner.clone();
+                    menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+                        move |_, window, cx| {
+                            _ = owner.update(cx, |app, cx| {
+                                app.toggle_setting(setting, window, cx);
+                                app.focus_active(window, cx);
+                            });
+                        },
+                    ));
+                }
+                menu.separator()
+                    .menu("Zoom in", Box::new(ZoomIn))
+                    .menu("Zoom out", Box::new(ZoomOut))
+                    .menu("Reset zoom", Box::new(ZoomReset))
+                    .menu("Focus mode", Box::new(ToggleFocus))
+            })
+    }
+
     fn workspace_menu(&self, cx: &Context<Self>) -> impl IntoElement {
         let owner = cx.weak_entity();
         let file = self
@@ -3650,7 +3734,13 @@ impl Mdpeek {
             .map(|doc| doc.read(cx))
             .filter(|doc| doc.kind == DocumentKind::Markdown);
         let mode = markdown.map(|doc| doc.mode());
+        let text_doc = active
+            .as_ref()
+            .map(|doc| doc.read(cx))
+            .filter(|doc| matches!(doc.kind, DocumentKind::PlainText | DocumentKind::Json));
+        let text_options = text_doc.map(|doc| (doc.kind, doc.text_format));
         let stats = markdown
+            .or(text_doc)
             .filter(|_| width >= px(840.))
             .map(|doc| doc.reading_details(cx));
         let update_version = self
@@ -3724,6 +3814,9 @@ impl Mdpeek {
                 bar.child(self.format_menu(cx))
             })
             .when_some(mode, |bar, current| bar.child(self.view_menu(current, cx)))
+            .when_some(text_options, |bar, (kind, format)| {
+                bar.child(self.text_menu(kind, format, cx))
+            })
             .child(self.workspace_menu(cx))
     }
 
@@ -4086,9 +4179,12 @@ impl Mdpeek {
             return div().into_any_element();
         };
         let active = document.read(cx);
-        if active.kind != DocumentKind::Markdown {
-            return div().into_any_element();
-        }
+        let label = match active.kind {
+            DocumentKind::Markdown => "Outline",
+            DocumentKind::PlainText => "Paragraphs",
+            DocumentKind::Json => "JSON keys",
+            _ => return div().into_any_element(),
+        };
         let outline = active.outline(cx);
         if outline.headings.is_empty() && outline.tasks.is_empty() {
             return div().into_any_element();
@@ -4112,48 +4208,51 @@ impl Mdpeek {
                     .px_2()
                     .pb_2()
                     .children(
-                        [
-                            ("Outline", &outline.headings),
-                            ("Open tasks", &outline.tasks),
-                        ]
-                        .into_iter()
-                        .filter(|(_, entries)| !entries.is_empty())
-                        .map(|(label, entries)| {
-                            v_flex()
-                                .flex_none()
-                                .child(
-                                    h_flex()
-                                        .px_1()
-                                        .py_2()
-                                        .justify_between()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(label)
-                                        .child(entries.len().to_string()),
-                                )
-                                .children(entries.iter().map(|heading| {
-                                    let document = document.clone();
-                                    let title = heading.title.clone();
-                                    let source = heading.source.clone();
-                                    Button::new(("outline-heading", source.start))
-                                        .ghost()
-                                        .small()
-                                        .w_full()
-                                        .justify_start()
-                                        .h_7()
-                                        .pl(px(8. + (heading.level.saturating_sub(1) as f32 * 10.)))
-                                        .tooltip(title.clone())
-                                        .accessibility_label(title.clone())
-                                        .child(div().w_full().min_w_0().truncate().child(title))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            document.update(cx, |document, cx| {
-                                                document.reveal_heading(source.clone(), window, cx);
-                                            });
-                                            this.focus_active(window, cx);
-                                        }))
-                                }))
-                        }),
+                        [(label, &outline.headings), ("Open tasks", &outline.tasks)]
+                            .into_iter()
+                            .filter(|(_, entries)| !entries.is_empty())
+                            .map(|(label, entries)| {
+                                v_flex()
+                                    .flex_none()
+                                    .child(
+                                        h_flex()
+                                            .px_1()
+                                            .py_2()
+                                            .justify_between()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(label)
+                                            .child(entries.len().to_string()),
+                                    )
+                                    .children(entries.iter().map(|heading| {
+                                        let document = document.clone();
+                                        let title = heading.title.clone();
+                                        let source = heading.source.clone();
+                                        Button::new(("outline-heading", source.start))
+                                            .ghost()
+                                            .small()
+                                            .w_full()
+                                            .justify_start()
+                                            .h_7()
+                                            .pl(px(
+                                                8. + (heading.level.saturating_sub(1) as f32 * 10.)
+                                            ))
+                                            .tooltip(title.clone())
+                                            .accessibility_label(title.clone())
+                                            .child(div().w_full().min_w_0().truncate().child(title))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                document.update(cx, |document, cx| {
+                                                    document.reveal_heading(
+                                                        source.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                                this.focus_active(window, cx);
+                                            }))
+                                    }))
+                            }),
                     ),
             )
             .into_any_element()

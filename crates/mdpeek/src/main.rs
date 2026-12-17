@@ -20,6 +20,7 @@ mod table;
 mod templates;
 mod terminal;
 mod terminal_panel;
+mod text_file;
 mod text_transform;
 mod updater;
 mod workspace;
@@ -160,9 +161,9 @@ fn main() {
             window_min_size: Some(size(px(300.), px(260.))),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| {
+        gpui_kit::open_window(options, cx, move |window, cx| {
             Mdpeek::view(window, cx, &initial_paths)
         })
-        .expect("failed to open mdpeek window");
+        .detach_and_log_err(cx);
     });
 }

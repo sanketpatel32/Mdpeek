@@ -66,6 +66,11 @@ SetCompressor /SOLID lzma
   DeleteRegValue HKCR ".txt\OpenWithProgIDs" "mdpeek.txt"
   DeleteRegKey HKCR "mdpeek.md"
   DeleteRegKey HKCR "mdpeek.txt"
+  DeleteRegValue HKCR ".log\OpenWithProgIDs" "mdpeek.txt"
+  DeleteRegValue HKCR ".json\OpenWithProgIDs" "mdpeek.json"
+  DeleteRegValue HKCR ".pdf\OpenWithProgIDs" "mdpeek.pdf"
+  DeleteRegKey HKCR "mdpeek.json"
+  DeleteRegKey HKCR "mdpeek.pdf"
 !macroend
 
 !macro MPEEK_REMOVE_LEGACY_ASSOCIATIONS
@@ -247,6 +252,9 @@ Section "Install"
   !insertmacro MPEEK_OPENWITH "markdown" "mdpeek.md" "Markdown document"
   !insertmacro MPEEK_OPENWITH "mdx" "mdpeek.md" "Markdown document"
   !insertmacro MPEEK_OPENWITH "txt" "mdpeek.txt" "Plain text document"
+  !insertmacro MPEEK_OPENWITH "log" "mdpeek.txt" "Plain text document"
+  !insertmacro MPEEK_OPENWITH "json" "mdpeek.json" "JSON document"
+  !insertmacro MPEEK_OPENWITH "pdf" "mdpeek.pdf" "PDF document"
   !insertmacro MPEEK_REMOVE_LEGACY_ASSOCIATIONS
   !insertmacro MPEEK_CONTEXT_MENUS
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'

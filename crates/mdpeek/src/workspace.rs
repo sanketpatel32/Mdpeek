@@ -119,10 +119,16 @@ pub struct SearchMatch {
 }
 
 pub fn search_files(root: &Path, query: &str, limit: usize) -> Vec<SearchMatch> {
-    let query = query.trim().to_lowercase();
+    let query = query.trim();
     if query.len() < 2 {
         return Vec::new();
     }
+    let Ok(pattern) = regex::RegexBuilder::new(&regex::escape(query))
+        .case_insensitive(true)
+        .build()
+    else {
+        return Vec::new();
+    };
     let mut matches = Vec::new();
     for path in collect_files(root, 1_000) {
         if !crate::document::DocumentKind::from_path(&path).is_text_editable() {
@@ -137,23 +143,23 @@ pub fn search_files(root: &Path, query: &str, limit: usize) -> Vec<SearchMatch> 
         if metadata.len() > 512_000 {
             continue;
         }
-        let Ok(content) = std::fs::read_to_string(&path) else {
+        let Ok((content, _)) = crate::text_file::read_text(&path) else {
             continue;
         };
         let mut offset = 0;
-        for (line_ix, line) in content.lines().enumerate() {
-            if let Some(column) = line.to_lowercase().find(&query) {
+        for (line_ix, line) in content.split_inclusive('\n').enumerate() {
+            if let Some(found) = pattern.find(line) {
                 matches.push(SearchMatch {
                     path: path.clone(),
                     line: line_ix + 1,
-                    offset: offset + column,
+                    offset: offset + found.start(),
                     text: line.trim().chars().take(120).collect(),
                 });
                 if matches.len() >= limit {
                     break;
                 }
             }
-            offset += line.len() + 1;
+            offset += line.len();
         }
     }
     matches
@@ -207,7 +213,7 @@ pub fn apply_replacements(
     ReplacementResult { result, count }
 }
 
-pub fn write_file_atomically(path: &Path, contents: &str) -> std::io::Result<()> {
+pub fn write_file_atomically(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -235,7 +241,7 @@ pub fn write_file_atomically(path: &Path, contents: &str) -> std::io::Result<()>
                     );
                 }
                 let result = file
-                    .write_all(contents.as_bytes())
+                    .write_all(contents.as_ref())
                     .and_then(|()| file.sync_all());
                 drop(file);
                 if let Err(error) = result {
@@ -270,6 +276,28 @@ pub fn write_file_atomically(path: &Path, contents: &str) -> std::io::Result<()>
 #[cfg(test)]
 mod replacement_tests {
     use super::apply_replacements;
+
+    #[test]
+    fn workspace_edits_preserve_utf16_and_report_editor_offsets() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("sample.txt");
+        let encoded = |text: &str| {
+            text.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        std::fs::write(&file, encoded("\u{feff}notes\r\nİ · Café\r\n")).unwrap();
+        let matches = super::search_files(root.path(), "café", 10);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].offset, "notes\nİ · ".len());
+        let (source, format) = crate::text_file::read_text(&file).unwrap();
+        let change = apply_replacements(&source, "café", "茶", false);
+        super::write_file_atomically(&file, format.encode(&change.result)).unwrap();
+        assert_eq!(
+            std::fs::read(file).unwrap(),
+            encoded("\u{feff}notes\r\nİ · 茶\r\n")
+        );
+    }
 
     #[test]
     fn replaces_plain_text_verbatim() {

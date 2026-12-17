@@ -42,7 +42,7 @@ impl From<PdfPage> for Page {
             .expect("PDF raster dimensions match its pixels");
         Self {
             image: Arc::new(RenderImage::new(vec![image::Frame::new(bitmap)])),
-            ratio: f32::from(page.width) / f32::from(page.height),
+            ratio: page.width_points / page.height_points,
             points: (page.width_points, page.height_points),
         }
     }
@@ -61,7 +61,9 @@ pub struct PdfView {
     status: Option<String>,
     tool: Tool,
     zoom: f32,
-    viewport_width: Pixels,
+    viewport_size: Size<Pixels>,
+    fit_page: bool,
+    requested_width: u32,
     viewport: ScrollHandle,
     page_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     focus: FocusHandle,
@@ -86,7 +88,9 @@ impl PdfView {
             status: None,
             tool: Tool::Browse,
             zoom: 1.,
-            viewport_width: px(640.),
+            viewport_size: size(px(960.), px(720.)),
+            fit_page: false,
+            requested_width: 0,
             viewport: ScrollHandle::new(),
             page_bounds: Rc::default(),
             focus: cx.focus_handle(),
@@ -149,6 +153,8 @@ impl PdfView {
         self.drop_page(Some(window), cx);
         let path = self.path.clone();
         let current = self.document.clone();
+        let width = raster_width(self.viewport_size.width * self.zoom, window.scale_factor());
+        self.requested_width = width;
         let load = cx.background_executor().spawn(async move {
             let _worker = PDF_WORK.lock().await;
             let pdf = match current {
@@ -156,7 +162,7 @@ impl PdfView {
                 None => Arc::new(PdfDocument::open(&path)?),
             };
             let index = index.min(pdf.page_count() - 1);
-            let page = pdf.render_page(index);
+            let page = pdf.render_page(index, width);
             anyhow::Ok((pdf, index, page))
         });
         self.load_task = Some(cx.spawn(async move |this, cx| {
@@ -198,12 +204,51 @@ impl PdfView {
         }
     }
 
+    // Replace only the raster. Keep the scroll position, annotation space and current
+    // image stable during resize. Dropping the task cancels superseded requests.
+    fn refine_page(&mut self, width: u32, cx: &mut Context<Self>) {
+        if width == self.requested_width {
+            return;
+        }
+        let Some(pdf) = self.document.clone() else {
+            return;
+        };
+        self.requested_width = width;
+        let index = self.page_index;
+        let executor = cx.background_executor().clone();
+        self.load_task = Some(cx.spawn(async move |this, cx| {
+            executor.timer(std::time::Duration::from_millis(140)).await;
+            let result = executor
+                .spawn(async move {
+                    let _worker = PDF_WORK.lock().await;
+                    pdf.render_page(index, width)
+                })
+                .await;
+            _ = this.update(cx, |this, cx| {
+                if this.visible && this.page_index == index && this.requested_width == width {
+                    match result {
+                        Ok(page) => {
+                            if let Some(old) = this.page.replace(Page::from(page)) {
+                                cx.drop_image(old.image, None);
+                            }
+                        }
+                        Err(error) => {
+                            this.status = Some(format!("Could not sharpen page. {error}"))
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     pub fn change_zoom(&mut self, delta: Option<f32>, cx: &mut Context<Self>) {
         self.set_zoom(delta.map_or(1., |delta| self.zoom + delta), cx);
     }
 
     fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
-        self.zoom = zoom.clamp(0.75, 2.5);
+        self.fit_page = false;
+        self.zoom = zoom.clamp(0.25, 4.);
         cx.notify();
     }
 
@@ -504,7 +549,7 @@ impl PdfView {
                             .icon(IconName::Minus)
                             .accessibility_label("Zoom out")
                             .tooltip("Zoom out")
-                            .disabled(self.zoom <= 0.75)
+                            .disabled(self.zoom <= 0.25)
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.set_zoom(this.zoom - 0.25, cx)),
                             ),
@@ -525,11 +570,27 @@ impl PdfView {
                             .icon(IconName::Plus)
                             .accessibility_label("Zoom in")
                             .tooltip("Zoom in")
-                            .disabled(self.zoom >= 2.5)
+                            .disabled(self.zoom >= 4.)
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.set_zoom(this.zoom + 0.25, cx)),
                             ),
                     ),
+            )
+            .child(
+                Button::new("pdf-page-fit")
+                    .small()
+                    .ghost()
+                    .label(if self.fit_page {
+                        "Fit width"
+                    } else {
+                        "Fit page"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.fit_page = !this.fit_page;
+                        this.zoom = 1.;
+                        this.viewport.set_offset(point(px(0.), px(0.)));
+                        cx.notify();
+                    })),
             )
             .child(
                 h_flex().gap_1().children(
@@ -598,14 +659,14 @@ impl PdfView {
             .child(
                 canvas(
                     move |bounds, window, cx| {
-                        let width = bounds.size.width;
+                        let size = bounds.size;
                         if owner
                             .upgrade()
-                            .is_some_and(|pdf| pdf.read(cx).viewport_width != width)
+                            .is_some_and(|pdf| pdf.read(cx).viewport_size != size)
                         {
                             window.defer(cx, move |_, cx| {
                                 _ = owner.update(cx, |this, cx| {
-                                    this.viewport_width = width;
+                                    this.viewport_size = size;
                                     cx.notify();
                                 });
                             });
@@ -618,8 +679,7 @@ impl PdfView {
             )
             .when_some(self.page.as_ref(), |body, page| {
                 let padding = if compact { px(8.) } else { px(16.) };
-                let width =
-                    (self.viewport_width - padding * 2.).clamp(px(75.), px(800.)) * self.zoom;
+                let width = (self.viewport_size.width - padding * 2.).max(px(1.)) * self.zoom;
                 let page_points = page.points;
                 let mouse_cursor = if self.tool == Tool::Browse {
                     CursorStyle::Arrow
@@ -771,6 +831,16 @@ impl Render for PdfView {
         }
         let tray = cx.theme().sidebar;
         let compact = window.viewport_size().width < px(520.);
+        if let Some(page) = &self.page {
+            let inset = if compact { px(16.) } else { px(32.) };
+            let width = (self.viewport_size.width - inset).max(px(1.));
+            if self.fit_page {
+                self.zoom = (((self.viewport_size.height - inset).max(px(1.)) * page.ratio)
+                    / width)
+                    .min(1.);
+            }
+            self.refine_page(raster_width(width * self.zoom, window.scale_factor()), cx);
+        }
         v_flex()
             .id("pdf-view")
             .size_full()
@@ -799,6 +869,12 @@ impl Render for PdfView {
                 |view| view.child(self.render_status(cx)),
             )
     }
+}
+
+fn raster_width(width: Pixels, scale: f32) -> u32 {
+    // Round up so small window resizes reuse a sharp bitmap.
+    ((f32::from(width) * scale / 128.).ceil() * 128.).clamp(128., crate::pdf::MAX_RENDER_EDGE)
+        as u32
 }
 
 fn normalized(position: Point<Pixels>, bounds: Bounds<Pixels>) -> (f32, f32) {
@@ -851,5 +927,18 @@ fn paint_mark(
                 ));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{px, raster_width};
+
+    #[test]
+    fn raster_tracks_display_density_and_limits_extreme_zoom() {
+        assert_eq!(raster_width(px(1024.), 1.), 1024);
+        assert_eq!(raster_width(px(1024.), 2.), 2048);
+        assert_eq!(raster_width(px(1019.), 2.), 2048);
+        assert_eq!(raster_width(px(12000.), 2.), 4096);
     }
 }
