@@ -543,6 +543,10 @@ impl DocumentView {
         self.modified_at.is_none_or(|known| modified != known)
     }
 
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
     pub fn change_zoom(&mut self, delta: Option<f32>, cx: &mut Context<Self>) {
         if let Some(pdf) = &self.pdf {
             pdf.update(cx, |pdf, cx| pdf.change_zoom(delta, cx));
