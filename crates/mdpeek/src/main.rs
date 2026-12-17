@@ -4,6 +4,9 @@ mod annotation;
 mod app;
 mod completion;
 mod document;
+mod drawing;
+mod drawing_agent;
+mod drawing_view;
 mod editor_format;
 mod editor_ops;
 mod export;
@@ -40,6 +43,7 @@ gpui_kit::assets::icon_assets!(
     NoteIcons,
     [
         Pin,
+        Shapes,
         Bold,
         Italic,
         Strikethrough,
@@ -73,6 +77,17 @@ impl AssetSource for AppAssets {
 }
 
 fn main() {
+    if let Some(mode @ ("--draw" | "--draw-mcp")) = std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(|s| s.to_str())
+    {
+        if let Err(error) = drawing_agent::run(mode == "--draw-mcp") {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     gpui_kit::application().with_assets(AppAssets).run(|cx| {
         gpui_kit::init(cx);
         let editor = Some("Mdpeek && !TerminalPane");

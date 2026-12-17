@@ -27,6 +27,7 @@ use markdown::{ParseOptions, mdast::Node, to_mdast};
 use crate::{
     annotation::{AnnotationStroke, normalized_point, save_annotated_png, stroke_path},
     app::Mdpeek,
+    drawing_view::DrawingView,
     editor_format::FormatOperation,
     math::{InlineMathPlugin, MathPlugin},
     mermaid::MermaidPlugin,
@@ -46,6 +47,7 @@ pub enum DocumentKind {
     Csv,
     Xlsx,
     Image,
+    Excalidraw,
     Pdf,
     Unknown,
 }
@@ -66,6 +68,7 @@ impl DocumentKind {
             "json" | "geojson" | "webmanifest" => Self::Json,
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif" => Self::Image,
             "pdf" => Self::Pdf,
+            "excalidraw" => Self::Excalidraw,
             "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "css" | "scss" | "less" | "html"
             | "htm" | "xml" | "vue" | "svelte" | "yml" | "yaml" | "toml" | "ini" | "cfg"
             | "conf" | "env" | "sh" | "bash" | "py" | "rb" | "go" | "rs" | "java" | "c" | "h"
@@ -76,7 +79,10 @@ impl DocumentKind {
     }
 
     pub fn is_text_editable(self) -> bool {
-        !matches!(self, Self::Image | Self::Pdf | Self::Xlsx)
+        !matches!(
+            self,
+            Self::Image | Self::Pdf | Self::Xlsx | Self::Excalidraw
+        )
     }
 
     fn language(self, path: Option<&Path>) -> String {
@@ -324,6 +330,7 @@ pub struct DocumentView {
     pub text_format: TextFormat,
     dirty: bool,
     pdf: Option<Entity<PdfView>>,
+    pub drawing: Option<Entity<DrawingView>>,
     workbook: Option<Workbook>,
     selected_sheet: usize,
     sheet: Option<Result<Entity<TableState<Sheet>>, String>>,
@@ -394,6 +401,10 @@ impl DocumentView {
                 cx.notify();
             }
         })];
+        let drawing = path
+            .as_ref()
+            .filter(|_| kind == DocumentKind::Excalidraw)
+            .map(|path| cx.new(|cx| DrawingView::new(path.clone(), cx)));
         let pdf = path
             .as_ref()
             .filter(|_| kind == DocumentKind::Pdf)
@@ -429,6 +440,7 @@ impl DocumentView {
                 DocumentKind::Csv
                 | DocumentKind::Xlsx
                 | DocumentKind::Image
+                | DocumentKind::Excalidraw
                 | DocumentKind::Pdf => ViewMode::Preview,
                 _ => ViewMode::Edit,
             },
@@ -438,6 +450,7 @@ impl DocumentView {
             text_format,
             dirty: false,
             pdf,
+            drawing,
             workbook,
             selected_sheet: 0,
             sheet,
@@ -534,6 +547,10 @@ impl DocumentView {
     }
 
     pub fn externally_changed(&self) -> bool {
+        // The active drawing watches the file itself, including atomic replacements.
+        if self.drawing.is_some() {
+            return false;
+        }
         let Some(path) = &self.path else {
             return false;
         };
@@ -548,6 +565,10 @@ impl DocumentView {
     }
 
     pub fn change_zoom(&mut self, delta: Option<f32>, cx: &mut Context<Self>) {
+        if let Some(drawing) = &self.drawing {
+            drawing.update(cx, |drawing, cx| drawing.zoom(delta, cx));
+            return;
+        }
         if let Some(pdf) = &self.pdf {
             pdf.update(cx, |pdf, cx| pdf.change_zoom(delta, cx));
             return;
@@ -987,6 +1008,10 @@ impl DocumentView {
     }
 
     pub fn reload_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        if let Some(drawing) = &self.drawing {
+            drawing.update(cx, |drawing, cx| drawing.refresh(cx));
+            return Ok(());
+        }
         let Some(path) = self.path.clone() else {
             return Ok(());
         };
@@ -1777,6 +1802,9 @@ impl DocumentView {
 
 impl Render for DocumentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(drawing) = &self.drawing {
+            return drawing.clone().into_any_element();
+        }
         if let Some(pdf) = &self.pdf {
             return pdf.clone().into_any_element();
         }

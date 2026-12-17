@@ -4,6 +4,10 @@ Mdpeek is now a native Rust application built with GPUI. Keep changes small, foc
 
 ## Development setup
 
+For a Windows build without compiling locally, open [Actions → CI](https://github.com/sanketpatel32/Mdpeek/actions/workflows/ci.yml), choose **Run workflow** and select the branch. The manual run checks and builds Windows only. Download the portable executable under **Artifacts** in the completed run. Builds are kept for seven days. Pushes to main and pull requests also check Linux and macOS.
+
+For a signed installer, use the [release workflow](https://github.com/sanketpatel32/Mdpeek/actions/workflows/release.yml) triggered by a version tag. The steps below are for local development.
+
 1. Install a current stable Rust toolchain with `rustfmt` and `clippy`.
 2. Install platform dependencies required by GPUI. On Debian/Ubuntu:
 
