@@ -15,6 +15,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     command::{Command, CommandGroup, CommandItem, CommandState},
+    dialog::DialogFooter,
     h_flex,
     input::{Input, InputEvent, InputState},
     list::ListItem,
@@ -49,6 +50,7 @@ actions!(
     mdpeek,
     [
         NewTab,
+        NewDrawing,
         OpenFile,
         OpenSettings,
         NavigateBack,
@@ -125,6 +127,7 @@ pub struct Mdpeek {
     tab_scroll: ScrollHandle,
     tab_layout: Option<(Pixels, usize, usize)>,
     visible_pdf: Option<Entity<crate::pdf_view::PdfView>>,
+    visible_drawing: Option<Entity<crate::drawing_view::DrawingView>>,
     pinned_paths: Vec<PathBuf>,
     recent_paths: Vec<PathBuf>,
     restoring: bool,
@@ -249,6 +252,7 @@ fn command_palette_entries() -> Vec<(&'static str, &'static str)> {
         ("Pin or unpin current file", ""),
         ("New text file", ""),
         ("New JSON file", ""),
+        ("New Excalidraw drawing", ""),
     ]
 }
 
@@ -419,6 +423,7 @@ impl Mdpeek {
             tab_scroll: ScrollHandle::new(),
             tab_layout: None,
             visible_pdf: None,
+            visible_drawing: None,
             pinned_paths: unique_existing_files(session.pinned_paths).collect(),
             recent_paths: recent_files(
                 session
@@ -583,61 +588,53 @@ impl Mdpeek {
         }
         let owner = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
-            let owner = owner.clone();
+            let save_owner = owner.clone();
+            let discard_owner = owner.clone();
             let message = message.clone();
             dialog
                 .title("Unsaved changes")
+                .centered()
                 .w(px(460.))
                 .content(move |content, _, _cx| {
-                    let save_owner = owner.clone();
-                    let discard_owner = owner.clone();
-                    content.child(
-                        v_flex()
-                            .w_full()
-                            .gap_3()
-                            .p_4()
-                            .child(div().text_sm().child(message.clone()))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .justify_end()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("quit-cancel")
-                                            .outline()
-                                            .label("Cancel")
-                                            .on_click(move |_, window, cx| {
-                                                window.close_dialog(cx);
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("quit-discard")
-                                            .outline()
-                                            .label("Quit without saving")
-                                            .on_click(move |_, window, cx| {
-                                                window.close_dialog(cx);
-                                                _ = discard_owner.update(cx, |this, cx| {
-                                                    this.quitting = true;
-                                                    this.persist(cx);
-                                                    cx.quit();
-                                                });
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("quit-save-all")
-                                            .primary()
-                                            .disabled(untitled > 0 || annotated_pdfs > 0)
-                                            .label("Save all & quit")
-                                            .on_click(move |_, window, cx| {
-                                                window.close_dialog(cx);
-                                                _ = save_owner.update(cx, |this, cx| {
-                                                    this.save_all_and_quit(cx);
-                                                });
-                                            }),
-                                    ),
-                            ),
-                    )
+                    content.child(div().text_sm().child(message.clone()))
                 })
+                .footer(
+                    DialogFooter::new()
+                        .flex_wrap()
+                        .child(
+                            Button::new("quit-cancel")
+                                .outline()
+                                .label("Cancel")
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("quit-discard")
+                                .outline()
+                                .label("Quit without saving")
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    _ = discard_owner.update(cx, |this, cx| {
+                                        this.quitting = true;
+                                        this.persist(cx);
+                                        cx.quit();
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("quit-save-all")
+                                .primary()
+                                .disabled(untitled > 0 || annotated_pdfs > 0)
+                                .label("Save all & quit")
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    _ = save_owner.update(cx, |this, cx| {
+                                        this.save_all_and_quit(cx);
+                                    });
+                                }),
+                        ),
+                )
         });
     }
 
@@ -777,12 +774,47 @@ impl Mdpeek {
         self.clear_status(cx);
     }
 
+    fn new_drawing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let start = self
+            .space
+            .root_dir
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default();
+        let receiver = cx.prompt_for_new_path(&start, Some("Drawing.excalidraw"));
+        cx.spawn_in(window, async move |this, window| {
+            let Some(mut path) = receiver.await.ok().into_iter().flatten().flatten().next() else {
+                return;
+            };
+            if path.extension().is_none() {
+                path.set_extension("excalidraw");
+            }
+            let result = crate::drawing::create(&path);
+            _ = this.update_in(window, |this, window, cx| match result {
+                Ok(()) => {
+                    if let Some(root) = &this.space.root_dir
+                        && path.starts_with(root)
+                    {
+                        let items = build_file_items(root);
+                        this.tree_state
+                            .update(cx, |tree, cx| tree.set_items(items, cx));
+                    }
+                    this.open_path(path, window, cx);
+                }
+                Err(err) => this.set_status(format!("Could not create drawing. {err}"), cx),
+            });
+        })
+        .detach();
+    }
+
     fn open_file_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Open Markdown, text, JSON, spreadsheets, images, or PDF files".into()),
+            prompt: Some(
+                "Open documents, spreadsheets, images, PDFs or Excalidraw drawings".into(),
+            ),
         });
 
         cx.spawn_in(window, async move |this, window| {
@@ -1039,69 +1071,60 @@ impl Mdpeek {
         };
         let owner = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
-            let owner = owner.clone();
+            let save_owner = owner.clone();
+            let discard_owner = owner.clone();
+            let save_document = document.clone();
+            let discard_document = document.clone();
             let message = message.clone();
-            let document = document.clone();
             dialog
                 .title("Unsaved changes")
+                .centered()
                 .w(px(440.))
                 .content(move |content, _, _cx| {
-                    let save_owner = owner.clone();
-                    let discard_owner = owner.clone();
-                    let save_document = document.clone();
-                    let discard_document = document.clone();
-                    content.child(
-                        v_flex()
-                            .w_full()
-                            .gap_3()
-                            .p_4()
-                            .child(div().text_sm().child(message.clone()))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .justify_end()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("close-cancel")
-                                            .outline()
-                                            .label("Cancel")
-                                            .on_click(move |_, window, cx| {
-                                                window.close_dialog(cx);
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("close-discard")
-                                            .outline()
-                                            .label("Don't save")
-                                            .on_click(move |_, window, cx| {
-                                                window.close_dialog(cx);
-                                                _ = discard_owner.update(cx, |this, cx| {
-                                                    this.close_document_entity(
-                                                        discard_document.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                });
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("close-save")
-                                            .primary()
-                                            .label(if is_pdf { "Save copy" } else { "Save" })
-                                            .on_click(move |_, window, cx| {
-                                                window.close_dialog(cx);
-                                                _ = save_owner.update(cx, |this, cx| {
-                                                    this.save_and_close_document(
-                                                        save_document.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                });
-                                            }),
-                                    ),
-                            ),
-                    )
+                    content.child(div().text_sm().child(message.clone()))
                 })
+                .footer(
+                    DialogFooter::new()
+                        .flex_wrap()
+                        .child(
+                            Button::new("close-cancel")
+                                .outline()
+                                .label("Cancel")
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("close-discard")
+                                .outline()
+                                .label("Don't save")
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    _ = discard_owner.update(cx, |this, cx| {
+                                        this.close_document_entity(
+                                            discard_document.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("close-save")
+                                .primary()
+                                .label(if is_pdf { "Save copy" } else { "Save" })
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    _ = save_owner.update(cx, |this, cx| {
+                                        this.save_and_close_document(
+                                            save_document.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        ),
+                )
         });
     }
 
@@ -2176,6 +2199,7 @@ impl Mdpeek {
             }
             62 => self.new_file(DocumentKind::PlainText, window, cx),
             63 => self.new_file(DocumentKind::Json, window, cx),
+            64 => self.new_drawing(window, cx),
             _ => {}
         }
     }
@@ -3673,6 +3697,11 @@ impl Mdpeek {
             })
     }
 
+    fn new_tab_menu(menu: PopupMenu) -> PopupMenu {
+        menu.menu("New note", Box::new(NewTab))
+            .menu("New Excalidraw", Box::new(NewDrawing))
+    }
+
     fn workspace_menu(&self, cx: &Context<Self>) -> impl IntoElement {
         let owner = cx.weak_entity();
         let file = self
@@ -3686,14 +3715,14 @@ impl Mdpeek {
             .accessibility_label("More actions")
             .tooltip("More actions")
             .dropdown_menu(move |mut menu, _, cx| {
-                menu = menu
-                    .scrollable(true)
-                    .menu("Command palette", Box::new(CommandPalette))
-                    .separator()
-                    .menu("New note", Box::new(NewTab))
-                    .menu("Open file", Box::new(OpenFile))
-                    .menu("Open folder", Box::new(OpenFolder))
-                    .menu("Quick open", Box::new(QuickOpen));
+                menu = Self::new_tab_menu(
+                    menu.scrollable(true)
+                        .menu("Command palette", Box::new(CommandPalette))
+                        .separator(),
+                )
+                .menu("Open file", Box::new(OpenFile))
+                .menu("Open folder", Box::new(OpenFolder))
+                .menu("Quick open", Box::new(QuickOpen));
                 if let Some(path) = file.clone() {
                     let pinned = owner
                         .upgrade()
@@ -3902,9 +3931,9 @@ impl Mdpeek {
                         .ghost()
                         .xsmall()
                         .icon(IconName::Plus)
-                        .accessibility_label("New tab")
-                        .tooltip("New tab (Ctrl+T)")
-                        .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
+                        .accessibility_label("New tab menu")
+                        .tooltip("New note or Excalidraw drawing")
+                        .dropdown_menu(|menu, _, _| Self::new_tab_menu(menu)),
                 )
             });
         let owner = cx.weak_entity();
@@ -3942,14 +3971,7 @@ impl Mdpeek {
                     .flatten();
                 match index {
                     Some(index) => app.tab_menu(index, owner.clone(), menu, cx),
-                    None => {
-                        let owner = owner.clone();
-                        menu.item(
-                            PopupMenuItem::new("New tab").on_click(move |_, window, cx| {
-                                _ = owner.update(cx, |app, cx| app.new_tab(window, cx));
-                            }),
-                        )
-                    }
+                    None => Self::new_tab_menu(menu),
                 }
             })
     }
@@ -4381,6 +4403,16 @@ impl Mdpeek {
                                     ),
                             )
                             .child(
+                                Button::new("welcome-drawing")
+                                    .outline()
+                                    .h_9()
+                                    .icon(gpui_kit::assets::IconName::Shapes)
+                                    .label("New Excalidraw")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.new_drawing(window, cx)
+                                    })),
+                            )
+                            .child(
                                 Button::new("welcome-folder")
                                     .outline()
                                     .h_9()
@@ -4635,6 +4667,14 @@ impl Render for Mdpeek {
         let width = window.viewport_size().width;
         let height = window.viewport_size().height;
         let active_document = self.active_document();
+        let drawing = active_document
+            .as_ref()
+            .and_then(|doc| doc.read(cx).drawing.clone());
+        if self.visible_drawing != drawing
+            && let Some(previous) = std::mem::replace(&mut self.visible_drawing, drawing)
+        {
+            previous.update(cx, |drawing, cx| drawing.suspend(cx));
+        }
         let active_pdf = active_document
             .as_ref()
             .and_then(|document| document.read(cx).pdf());
@@ -4675,6 +4715,9 @@ impl Render for Mdpeek {
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(|this, _: &NewTab, window, cx| {
                 this.new_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewDrawing, window, cx| {
+                this.new_drawing(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenFile, window, cx| {
                 this.open_file_action(window, cx);

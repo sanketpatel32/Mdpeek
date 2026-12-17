@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.3.0] - 2026-12-17
+
+- Open or create Excalidraw drawings and watch a local agent edit them live through MCP or the command line.
+- Choose **New Excalidraw** on the welcome screen or from the **+** tab menu, then **Copy MCP config** to connect an agent to that file. Use Excalidraw for manual drawing.
+- Center unsaved changes prompts for tabs and the app window. The action buttons wrap on narrow windows.
+
 ## [4.2.0] - 2026-12-17
 
 - Close any document with the × on its tab. A divider separates Explorer from the document in both themes.

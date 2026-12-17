@@ -6,7 +6,7 @@
 
 **Read, write and review Markdown in native desktop windows.**
 
-[Download for Windows](https://github.com/sanketpatel32/Mdpeek/releases/download/v4.2.0/mdpeek-4.2.0-setup.exe) · [Portable Windows, Linux and Intel Mac](https://github.com/sanketpatel32/Mdpeek/releases/latest) · [Keyboard shortcuts](#keyboard-shortcuts)
+[Download for Windows](https://github.com/sanketpatel32/Mdpeek/releases/download/v4.3.0/mdpeek-4.3.0-setup.exe) · [Portable Windows, Linux and Intel Mac](https://github.com/sanketpatel32/Mdpeek/releases/latest) · [Keyboard shortcuts](#keyboard-shortcuts)
 
 </div>
 
@@ -39,6 +39,28 @@ Open a Markdown file and the preview uses the available width. The current view 
 Open a file or choose **New text file** or **New JSON file** from the command palette. The **Text** and **JSON** menus show the file encoding and line endings, with controls for word wrap, line numbers and zoom. MDpeek preserves UTF-8, UTF-8 with BOM, and BOM-marked UTF-16 LE and BE files, including Windows line endings.
 
 Use the sidebar to jump between paragraphs or JSON keys. It lists up to 150 entries and follows four levels of JSON nesting. Choose **Validate JSON** to jump to the first error. **Format JSON** and **Minify JSON** change whitespace while preserving duplicate keys, key order, escapes and exact numbers. Save when you're ready.
+
+## Draw with an AI agent
+
+Choose **New Excalidraw** on the welcome screen or from the **+** menu in the tab bar. You can also open a local `.excalidraw` file or press `Ctrl+Alt+P` and choose **New Excalidraw drawing**. The active tab follows changes on disk. Zoom with `Ctrl++` and `Ctrl+-`, scroll to explore, and press `Ctrl+0` to fit the scene.
+
+1. Click **Copy MCP config** in the drawing toolbar. Add the copied server entry to an MCP client that supports local stdio servers. Keep any other server entries in your configuration.
+2. Enable the server in your client. It starts MDpeek with `--draw-mcp` and the selected file path. The connection stays scoped to that file even if you switch tabs. Stop the server in the client to disconnect.
+3. Ask the agent to “Read the scene, then draw a client, an arrow and a database in three separate steps.” The agent can use `read_scene` to inspect the file and `draw` to add, move, restyle or remove elements. Each successful call saves immediately. Use one writer at a time.
+
+Agents with shell access can also use the executable directly. Here is a PowerShell example with the executable in the current folder.
+
+```powershell
+& .\mdpeek.exe --draw board.excalidraw create | Out-Host
+& .\mdpeek.exe board.excalidraw
+'{"elements":[{"id":"box","type":"rectangle","x":20,"y":20,"width":160,"backgroundColor":"#a5d8ff"},{"id":"title","type":"text","x":65,"y":45,"text":"Client"}]}' | .\mdpeek.exe --draw board.excalidraw draw | Out-Host
+'{"elements":[{"id":"box","x":60},{"id":"title","x":105}]}' | .\mdpeek.exe --draw board.excalidraw draw | Out-Host
+& .\mdpeek.exe --draw board.excalidraw read | Out-Host
+```
+
+Use stable IDs. Supply a type for new elements and only changed fields for updates. Use `{"delete":["box","title"]}` to remove elements. Supported drawing tools include rectangle, ellipse, diamond, text, line, arrow and freedraw. Lines, arrows and strokes take relative points such as `[[0,0],[120,-40]]`. A batch accepts up to 512 changes.
+
+MDpeek previews [Excalidraw version 2 scenes](https://docs.excalidraw.com/docs/codebase/json-schema) up to 16 MiB using [excalidraw-render](https://github.com/sagikazarmark/excalidraw-render). A malformed update leaves the last successful preview visible with an error. Use Excalidraw for manual drawing, binding connectors and advanced editing. Some fonts and effects may look different.
 
 ## Annotate a PDF
 
