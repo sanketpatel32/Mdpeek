@@ -35,8 +35,8 @@ jobs:
         id: ver
         shell: bash
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && ! "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
-            echo "Choose an existing release tag such as v3.4.1" >&2
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "Expected a stable release tag such as v4.3.0" >&2
             exit 1
           fi
           echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
@@ -48,6 +48,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           target: ${{ env.TARGET }}
+
+      - name: Check release tag against the app version
+        shell: bash
+        run: |
+          app_version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "mdpeek") | .version' | tr -d '\r')
+          if [[ "$RELEASE_TAG" != "v$app_version" ]]; then
+            echo "Tag $RELEASE_TAG does not match mdpeek v$app_version" >&2
+            exit 1
+          fi
 
       - uses: Swatinem/rust-cache@v2
 
