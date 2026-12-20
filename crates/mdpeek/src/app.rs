@@ -1,6 +1,6 @@
 use std::{
     cell::Cell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::Write as _,
     path::{Path as StdPath, PathBuf},
     rc::Rc,
@@ -10,14 +10,14 @@ use std::{
 
 use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
-    StyledExt as _, Theme, ThemeMode, WindowExt as _,
+    ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Selectable as _,
+    Sizable as _, StyledExt as _, Theme, ThemeMode, WindowExt as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     command::{Command, CommandGroup, CommandItem, CommandState},
     dialog::DialogFooter,
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
     list::ListItem,
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     notification::Notification,
@@ -39,8 +39,8 @@ use crate::settings::{
 };
 use crate::table::{MarkdownTable, emit_table};
 use crate::workspace::{
-    SearchMatch, build_file_items, collect_files, file_tree_id, resolve_tree_path, search_files,
-    write_file_atomically,
+    SearchMatch, WorkspaceTask, build_file_items, collect_files, collect_workspace_tasks,
+    file_tree_id, find_backlinks, resolve_tree_path, search_files, write_file_atomically,
 };
 
 mod spaces;
@@ -90,6 +90,10 @@ actions!(
         WorkspaceSearch,
         WorkspaceSearchPick,
         WorkspaceReplace,
+        WorkspaceTasks,
+        WorkspaceTaskPick,
+        FindBacklinks,
+        BacklinkPick,
         ToggleReading,
         ToggleFocus,
         ToggleTerminal,
@@ -140,7 +144,7 @@ pub struct Mdpeek {
     version_picker: Entity<CommandState>,
     templates_picker: Entity<CommandState>,
     search_results: Vec<SearchMatch>,
-    reading_mode: bool,
+    reading_mode: Option<(WeakEntity<DocumentView>, ViewMode)>,
     focus_mode: bool,
     settings: AppSettings,
     update_checking: bool,
@@ -253,6 +257,8 @@ fn command_palette_entries() -> Vec<(&'static str, &'static str)> {
         ("New text file", ""),
         ("New JSON file", ""),
         ("New Excalidraw drawing", ""),
+        ("Task Inbox", ""),
+        ("Find Backlinks", ""),
     ]
 }
 
@@ -442,7 +448,7 @@ impl Mdpeek {
             version_picker: cx.new(|cx| CommandState::new(window, cx)),
             templates_picker: cx.new(|cx| CommandState::new(window, cx)),
             search_results: Vec::new(),
-            reading_mode: false,
+            reading_mode: None,
             focus_mode: false,
             settings: load_settings(),
             update_checking: false,
@@ -1038,7 +1044,7 @@ impl Mdpeek {
         self.space.documents.remove(index);
         if self.space.documents.is_empty() {
             self.focus_mode = false;
-            self.reading_mode = false;
+            self.exit_reading(cx);
         }
         if let Some(path) = document.read(cx).path.clone() {
             self.space.closed_paths.push(path);
@@ -1263,7 +1269,78 @@ impl Mdpeek {
         let Some(document) = self.active_document() else {
             return;
         };
-        let result = document.update(cx, |document, cx| document.reload_from_disk(window, cx));
+        if document.read(cx).path.is_none() {
+            self.set_status("Save the document before reloading", cx);
+        } else if document.read(cx).is_dirty() {
+            self.confirm_reload_document(document, window, cx);
+        } else {
+            self.reload_document(document, false, window, cx);
+        }
+    }
+
+    fn confirm_reload_document(
+        &mut self,
+        document: Entity<DocumentView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let message = format!(
+            "Reload {} and discard its unsaved changes?",
+            document.read(cx).title()
+        );
+        let owner = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let owner = owner.clone();
+            let document = document.clone();
+            let message = message.clone();
+            dialog
+                .title("Unsaved changes")
+                .centered()
+                .w(px(440.))
+                .content(move |content, _, _| content.child(div().text_sm().child(message.clone())))
+                .footer(
+                    DialogFooter::new()
+                        .flex_wrap()
+                        .child(
+                            Button::new("reload-cancel")
+                                .outline()
+                                .label("Cancel")
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("reload-discard")
+                                .primary()
+                                .label("Discard and reload")
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    _ = owner.update(cx, |this, cx| {
+                                        if this.space.documents.contains(&document) {
+                                            this.reload_document(
+                                                document.clone(),
+                                                true,
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    });
+                                }),
+                        ),
+                )
+        });
+    }
+
+    fn reload_document(
+        &mut self,
+        document: Entity<DocumentView>,
+        discard_changes: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let result = document.update(cx, |document, cx| {
+            document.reload_from_disk(discard_changes, window, cx)
+        });
         match result {
             Ok(()) => self.set_status("Reloaded from disk", cx),
             Err(error) => self.set_status(format!("Could not reload: {error}"), cx),
@@ -1544,7 +1621,9 @@ impl Mdpeek {
                 continue;
             }
             if document
-                .update(cx, |document, cx| document.reload_from_disk(window, cx))
+                .update(cx, |document, cx| {
+                    document.reload_from_disk(false, window, cx)
+                })
                 .is_ok()
             {
                 self.set_status("Reloaded file changed on disk", cx);
@@ -2200,6 +2279,8 @@ impl Mdpeek {
             62 => self.new_file(DocumentKind::PlainText, window, cx),
             63 => self.new_file(DocumentKind::Json, window, cx),
             64 => self.new_drawing(window, cx),
+            65 => self.open_task_inbox(window, cx),
+            66 => self.open_backlinks(window, cx),
             _ => {}
         }
     }
@@ -2498,7 +2579,7 @@ impl Mdpeek {
                             .w(px(560.))
                             .bordered(false)
                             .rounded(cx.theme().radius_lg)
-                            .placeholder("Restore a saved version...")
+                            .placeholder("Preview a saved version…")
                             .items(versions.iter().map(|version| {
                                 CommandItem::new()
                                     .label(crate::history::version_label(version))
@@ -2514,7 +2595,7 @@ impl Mdpeek {
                                 window.close_dialog(cx);
                                 window.defer(cx, move |window, cx| {
                                     _ = confirm_owner.update(cx, |this, cx| {
-                                        this.restore_version(version, window, cx);
+                                        this.preview_version(version, window, cx);
                                     });
                                 });
                             }),
@@ -2523,32 +2604,145 @@ impl Mdpeek {
         });
     }
 
-    fn restore_version(
+    fn version_document(
         &mut self,
-        version: crate::history::DocumentVersion,
-        window: &mut Window,
+        version: &crate::history::DocumentVersion,
         cx: &mut Context<Self>,
-    ) {
-        let Some(document) = self.active_document() else {
-            return;
-        };
-        let matches_document = document.read_with(cx, |document, _| {
+    ) -> Option<Entity<DocumentView>> {
+        let document = self.active_document().filter(|document| {
+            let document = document.read(cx);
             document.kind == DocumentKind::Markdown
                 && document
                     .path
                     .as_ref()
                     .is_some_and(|path| file_identity(path) == file_identity(&version.source_path))
         });
-        if !matches_document {
+        if document.is_none() {
             self.set_status("Open the document that version belongs to", cx);
-            return;
         }
-        let contents = match crate::history::read_version(&version) {
-            Ok(contents) => contents,
+        document
+    }
+
+    fn preview_version(
+        &mut self,
+        version: crate::history::DocumentVersion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.version_document(&version, cx) else {
+            return;
+        };
+        let snapshot: SharedString = match crate::history::read_version(&version) {
+            Ok(contents) => contents.into(),
             Err(error) => {
                 self.set_status(format!("Could not read version: {error}"), cx);
                 return;
             }
+        };
+        let current = document.read(cx);
+        let current_contents = current.value(cx);
+        let current_label = if current.is_dirty() {
+            format!("{} bytes · Unsaved edits", current_contents.len())
+        } else {
+            format!("{} bytes", current_contents.len())
+        };
+        let snapshot_label = crate::history::version_label(&version);
+        let current_text = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Empty buffer")
+                .default_value(current_contents)
+        });
+        let snapshot_text = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Empty snapshot")
+                .default_value(snapshot.clone())
+        });
+        let owner = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let owner = owner.clone();
+            let version = version.clone();
+            let snapshot = snapshot.clone();
+            let current_text = current_text.clone();
+            let snapshot_text = snapshot_text.clone();
+            let current_label = current_label.clone();
+            let snapshot_label = snapshot_label.clone();
+            dialog
+                .title("Compare saved version")
+                .centered()
+                .w(px(880.))
+                .content(move |content, window, cx| {
+                    let viewport = window.viewport_size();
+                    let stacked = viewport.width < px(620.);
+                    let available = viewport.height - px(186.);
+                    let height = if stacked { available / 2. } else { available };
+                    let height = height.clamp(px(48.), px(400.));
+                    let pane = |title: &'static str, label: &str, state: &Entity<TextareaState>| {
+                        v_flex()
+                            .min_w_0()
+                            .when(stacked, |pane| pane.w_full())
+                            .when(!stacked, |pane| pane.flex_1())
+                            .gap_1()
+                            .child(div().text_sm().font_semibold().child(title))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(label.to_owned()),
+                            )
+                            .child(
+                                Textarea::new(state)
+                                    .h(height)
+                                    .readonly(true)
+                                    .aria_label(title),
+                            )
+                    };
+                    content.child(
+                        h_flex()
+                            .items_start()
+                            .when(stacked, |layout| layout.flex_col())
+                            .gap_3()
+                            .child(pane("Current buffer", &current_label, &current_text))
+                            .child(pane("Saved snapshot", &snapshot_label, &snapshot_text)),
+                    )
+                })
+                .footer(
+                    DialogFooter::new()
+                        .flex_wrap()
+                        .child(
+                            Button::new("version-preview-cancel")
+                                .outline()
+                                .label("Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("version-preview-restore")
+                                .primary()
+                                .label("Restore")
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    _ = owner.update(cx, |this, cx| {
+                                        this.restore_version(
+                                            &version,
+                                            snapshot.to_string(),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        ),
+                )
+        });
+    }
+
+    fn restore_version(
+        &mut self,
+        version: &crate::history::DocumentVersion,
+        contents: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.version_document(version, cx) else {
+            return;
         };
         let current = document.read(cx).value(cx);
         let restore_point_failed =
@@ -2561,7 +2755,7 @@ impl Mdpeek {
         self.focus_active(window, cx);
         let mut message = format!(
             "Restored version from {}; save to write it to disk",
-            crate::history::version_label(&version)
+            crate::history::version_label(version)
         );
         if restore_point_failed {
             message.push_str("; current contents were not backed up");
@@ -3206,7 +3400,9 @@ impl Mdpeek {
                 !document.is_dirty() && document.externally_changed()
             });
             if should_reload {
-                _ = document.update(cx, |document, cx| document.reload_from_disk(window, cx));
+                _ = document.update(cx, |document, cx| {
+                    document.reload_from_disk(false, window, cx)
+                });
             }
         }
 
@@ -3370,19 +3566,278 @@ impl Mdpeek {
         });
     }
 
+    fn open_markdown_buffers(&self, cx: &App) -> HashMap<PathBuf, String> {
+        self.space
+            .documents
+            .iter()
+            .filter_map(|document| {
+                let document = document.read(cx);
+                let path = document.path.as_ref()?;
+                (document.kind == DocumentKind::Markdown)
+                    .then(|| (file_identity(path), document.value(cx)))
+            })
+            .collect()
+    }
+
+    fn open_task_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.space.root_dir.clone() else {
+            self.set_status("Open a folder to use the Task Inbox", cx);
+            return;
+        };
+        let active_space = self.active_space;
+        let open_buffers = self.open_markdown_buffers(cx);
+        let scan = cx.background_executor().spawn({
+            let root = root.clone();
+            async move { collect_workspace_tasks(&root, &open_buffers, 300) }
+        });
+        cx.spawn_in(window, async move |this, window| {
+            let tasks = scan.await;
+            _ = this.update_in(window, |this, window, cx| {
+                if this.active_space == active_space && this.space.root_dir.as_ref() == Some(&root)
+                {
+                    this.show_task_inbox(root, tasks, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn show_task_inbox(
+        &self,
+        root: PathBuf,
+        tasks: Vec<WorkspaceTask>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let command = cx.new(|cx| CommandState::new(window, cx));
+        let owner = cx.weak_entity();
+        let tasks = Rc::new(tasks);
+        let focus_on_mount = Rc::new(Cell::new(true));
+        window.open_dialog(cx, move |dialog, _, _| {
+            let command = command.clone();
+            let owner = owner.clone();
+            let tasks = tasks.clone();
+            let root = root.clone();
+            let focus_on_mount = focus_on_mount.clone();
+            dialog
+                .title("Task Inbox")
+                .w(px(620.))
+                .content(move |content, window, cx| {
+                    if focus_on_mount.replace(false) {
+                        let command = command.clone();
+                        window.defer(cx, move |window, cx| {
+                            command.read(cx).focus_handle(cx).focus(window, cx);
+                        });
+                    }
+                    let confirm_tasks = tasks.clone();
+                    let root = root.clone();
+                    let owner = owner.clone();
+                    let empty_message = if tasks.is_empty() {
+                        "No unchecked Markdown tasks found in this workspace"
+                    } else {
+                        "No matching tasks"
+                    };
+                    content.child(
+                        Command::new(&command)
+                            .w_full()
+                            .max_h(
+                                (window.viewport_size().height - px(150.)).clamp(px(90.), px(350.)),
+                            )
+                            .bordered(false)
+                            .placeholder("Filter by task or file…")
+                            .highlight_matches(true)
+                            .items(tasks.iter().map(|entry| {
+                                CommandItem::new()
+                                    .label(format!(
+                                        "{}:{} — {}",
+                                        entry.relative_path.display(),
+                                        entry.task.line,
+                                        entry.task.text
+                                    ))
+                                    .action(Box::new(WorkspaceTaskPick))
+                            }))
+                            .empty(move |_, _, _| div().p_3().text_sm().child(empty_message))
+                            .on_confirm(move |index, window, cx| {
+                                let Some(entry) = confirm_tasks.get(index.row) else {
+                                    return;
+                                };
+                                let path = root.join(&entry.relative_path);
+                                let offset = entry.task.source.start;
+                                let owner = owner.clone();
+                                window.close_dialog(cx);
+                                window.defer(cx, move |window, cx| {
+                                    _ = owner.update(cx, |this, cx| {
+                                        let identity = file_identity(&path);
+                                        this.open_path(path, window, cx);
+                                        if let Some(index) = this.document_index(&identity, cx) {
+                                            this.space.documents[index].update(
+                                                cx,
+                                                |document, cx| {
+                                                    document.reveal_offset(offset, window, cx);
+                                                },
+                                            );
+                                            this.focus_active(window, cx);
+                                        }
+                                    });
+                                });
+                            }),
+                    )
+                })
+        });
+    }
+
+    fn open_backlinks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = self.active_document() else {
+            self.set_status("Open a saved Markdown document to find backlinks", cx);
+            return;
+        };
+        let data = document.read(cx);
+        let Some(path) = data
+            .path
+            .clone()
+            .filter(|_| data.kind == DocumentKind::Markdown)
+        else {
+            self.set_status("Open a saved Markdown document to find backlinks", cx);
+            return;
+        };
+        let Some(root) = self.space.root_dir.clone() else {
+            self.set_status("Open a folder to find backlinks", cx);
+            return;
+        };
+        let active_space = self.active_space;
+        let open_buffers = self.open_markdown_buffers(cx);
+        let scan = cx.background_executor().spawn({
+            let root = root.clone();
+            let path = path.clone();
+            async move { find_backlinks(&root, &path, &open_buffers, 300) }
+        });
+        let document = document.downgrade();
+        cx.spawn_in(window, async move |this, window| {
+            let matches = scan.await;
+            _ = this.update_in(window, |this, window, cx| {
+                if this.active_space == active_space
+                    && this.space.root_dir.as_ref() == Some(&root)
+                    && this.active_document().is_some_and(|active| {
+                        document.upgrade().as_ref() == Some(&active)
+                            && active.read(cx).path.as_ref() == Some(&path)
+                    })
+                {
+                    this.show_backlinks(root, matches, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn show_backlinks(
+        &self,
+        root: PathBuf,
+        matches: Vec<SearchMatch>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let command = cx.new(|cx| CommandState::new(window, cx));
+        let owner = cx.weak_entity();
+        let matches = Rc::new(matches);
+        let focus_on_mount = Rc::new(Cell::new(true));
+        window.open_dialog(cx, move |dialog, _, _| {
+            let command = command.clone();
+            let owner = owner.clone();
+            let matches = matches.clone();
+            let root = root.clone();
+            let focus_on_mount = focus_on_mount.clone();
+            dialog
+                .title("Find Backlinks")
+                .w(px(620.))
+                .content(move |content, window, cx| {
+                    if focus_on_mount.replace(false) {
+                        let command = command.clone();
+                        window.defer(cx, move |window, cx| {
+                            command.read(cx).focus_handle(cx).focus(window, cx);
+                        });
+                    }
+                    let confirm_matches = matches.clone();
+                    let owner = owner.clone();
+                    let empty_message = if matches.is_empty() {
+                        "No backlinks found in this workspace"
+                    } else {
+                        "No matching backlinks"
+                    };
+                    content.child(
+                        Command::new(&command)
+                            .w_full()
+                            .max_h(
+                                (window.viewport_size().height - px(150.)).clamp(px(90.), px(350.)),
+                            )
+                            .bordered(false)
+                            .placeholder("Filter by file or link…")
+                            .highlight_matches(true)
+                            .items(matches.iter().map(|entry| {
+                                let relative =
+                                    entry.path.strip_prefix(&root).unwrap_or(&entry.path);
+                                CommandItem::new()
+                                    .label(format!(
+                                        "{}:{} — {}",
+                                        relative.display(),
+                                        entry.line,
+                                        entry.text
+                                    ))
+                                    .action(Box::new(BacklinkPick))
+                            }))
+                            .empty(move |_, _, _| div().p_3().text_sm().child(empty_message))
+                            .on_confirm(move |index, window, cx| {
+                                let Some(entry) = confirm_matches.get(index.row) else {
+                                    return;
+                                };
+                                let path = entry.path.clone();
+                                let offset = entry.offset;
+                                let owner = owner.clone();
+                                window.close_dialog(cx);
+                                window.defer(cx, move |window, cx| {
+                                    _ = owner.update(cx, |this, cx| {
+                                        let identity = file_identity(&path);
+                                        this.open_path(path, window, cx);
+                                        if let Some(index) = this.document_index(&identity, cx) {
+                                            this.space.documents[index].update(
+                                                cx,
+                                                |document, cx| {
+                                                    document.reveal_offset(offset, window, cx);
+                                                },
+                                            );
+                                            this.focus_active(window, cx);
+                                        }
+                                    });
+                                });
+                            }),
+                    )
+                })
+        });
+    }
+
     fn toggle_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.space.documents.is_empty() {
+        if self.reading_mode.is_some() {
+            self.exit_reading(cx);
+            self.focus_active(window, cx);
+            cx.notify();
             return;
         }
-        self.reading_mode = !self.reading_mode;
-        if self.reading_mode {
-            self.focus_mode = false;
-            if let Some(document) = self.active_document() {
-                document.update(cx, |document, cx| document.show_preview(cx));
-            }
-        }
+        let Some(document) = self.active_document() else {
+            return;
+        };
+        self.focus_mode = false;
+        self.reading_mode = Some((document.downgrade(), document.read(cx).mode()));
+        document.update(cx, |document, cx| document.show_preview(cx));
         self.focus_handle.focus(window, cx);
         cx.notify();
+    }
+
+    fn exit_reading(&mut self, cx: &mut Context<Self>) {
+        if let Some((document, mode)) = self.reading_mode.take()
+            && let Some(document) = document.upgrade()
+            && self.open_documents().any(|entry| *entry == document)
+        {
+            document.update(cx, |document, cx| document.set_mode(mode, cx));
+        }
     }
 
     fn toggle_focus_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3391,10 +3846,18 @@ impl Mdpeek {
         }
         self.focus_mode = !self.focus_mode;
         if self.focus_mode {
-            self.reading_mode = false;
+            self.exit_reading(cx);
         }
         self.clear_status(cx);
         self.focus_active(window, cx);
+    }
+
+    fn exit_distraction_free(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading_mode.is_some() {
+            self.toggle_reading(window, cx);
+        } else {
+            self.toggle_focus_mode(window, cx);
+        }
     }
 
     fn open_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3509,7 +3972,7 @@ impl Mdpeek {
     }
 
     pub(crate) fn distraction_free(&self) -> bool {
-        self.reading_mode || self.focus_mode
+        self.reading_mode.is_some() || self.focus_mode
     }
 
     fn toggle_pin(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -3702,7 +4165,7 @@ impl Mdpeek {
             .menu("New Excalidraw", Box::new(NewDrawing))
     }
 
-    fn workspace_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn workspace_menu(&self, spaces_in_overflow: bool, cx: &Context<Self>) -> impl IntoElement {
         let owner = cx.weak_entity();
         let file = self
             .active_document()
@@ -3714,7 +4177,7 @@ impl Mdpeek {
             .icon(IconName::Ellipsis)
             .accessibility_label("More actions")
             .tooltip("More actions")
-            .dropdown_menu(move |mut menu, _, cx| {
+            .dropdown_menu(move |mut menu, window, cx| {
                 menu = Self::new_tab_menu(
                     menu.scrollable(true)
                         .menu("Command palette", Box::new(CommandPalette))
@@ -3722,7 +4185,15 @@ impl Mdpeek {
                 )
                 .menu("Open file", Box::new(OpenFile))
                 .menu("Open folder", Box::new(OpenFolder))
-                .menu("Quick open", Box::new(QuickOpen));
+                .menu("Quick open", Box::new(QuickOpen))
+                .menu("Task Inbox", Box::new(WorkspaceTasks))
+                .menu("Find Backlinks", Box::new(FindBacklinks));
+                if spaces_in_overflow {
+                    let spaces_owner = owner.clone();
+                    menu = menu.submenu("Spaces", window, cx, move |menu, _, cx| {
+                        Self::spaces_menu(menu, &spaces_owner, cx)
+                    });
+                }
                 if let Some(path) = file.clone() {
                     let pinned = owner
                         .upgrade()
@@ -3759,6 +4230,7 @@ impl Mdpeek {
     }
 
     fn render_header(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+        let show_spaces = width >= px(560.) || self.space.sidebar_visible;
         let active = self.active_document();
         let markdown = active
             .as_ref()
@@ -3806,9 +4278,7 @@ impl Mdpeek {
                         this.focus_active(window, cx);
                     })),
             )
-            .when(width >= px(560.) || self.space.sidebar_visible, |bar| {
-                bar.child(self.render_spaces(width, cx))
-            })
+            .when(show_spaces, |bar| bar.child(self.render_spaces(width, cx)))
             .child(
                 div()
                     .flex_1()
@@ -3865,13 +4335,28 @@ impl Mdpeek {
             .when_some(text_options, |bar, (kind, format)| {
                 bar.child(self.text_menu(kind, format, cx))
             })
-            .child(self.workspace_menu(cx))
+            .child(self.workspace_menu(!show_spaces, cx))
     }
 
     fn render_tab_bar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let compact = width < px(380.);
-        // Reserve space for the header controls before truncating the tab label.
-        let controls_width = if compact { px(232.) } else { px(256.) };
+        let tab_scroll = self.tab_scroll.clone();
+        let fit_tab = |width: Pixels| width.clamp(px(48.), px(216.));
+        let tab_width = fit_tab(tab_scroll.bounds().size.width);
+        let count = self.space.documents.len();
+        let active = self.space.active;
+        let tab_item = move |index: usize, count: usize, rtl| {
+            if rtl {
+                count - 1 - index + usize::from(!compact || count > 1)
+            } else {
+                index
+            }
+        };
+        let active_item = tab_item(
+            active,
+            count,
+            gpui_kit::base::LayoutDirection::global(cx).is_rtl(),
+        );
         let documents = self.space.documents.iter().enumerate().map(|(index, doc)| {
             let document = doc.read(cx);
             let title = document.title();
@@ -3879,6 +4364,7 @@ impl Mdpeek {
             let close = Button::new(("close-tab", index))
                 .ghost()
                 .small()
+                .when(compact, |button| button.xsmall())
                 .icon(IconName::Close)
                 .when(index == self.space.active, |button| {
                     button.text_color(cx.theme().primary_foreground)
@@ -3915,12 +4401,13 @@ impl Mdpeek {
         });
         let tabs = TabBar::new("documents")
             .w_full()
+            .min_w_0()
             .pill()
             .small()
-            .menu(self.space.documents.len() > 1)
-            .max_width((width - controls_width).clamp(px(68.), px(216.)))
+            .menu(count > 1)
+            .max_width(tab_width)
             .track_scroll(&self.tab_scroll)
-            .selected_index(self.space.active)
+            .selected_index(active)
             .on_click(cx.listener(|this, index: &usize, window, cx| {
                 this.select_tab(*index, window, cx);
             }))
@@ -3942,10 +4429,18 @@ impl Mdpeek {
         div()
             .id("document-tab-strip")
             .w_full()
+            .relative()
             .on_mouse_down(MouseButton::Right, move |event, _, _| {
                 clicked.set(Some(event.position))
             })
             .child(tabs)
+            .on_prepaint(move |_, window, _| {
+                if fit_tab(tab_scroll.bounds().size.width) != tab_width {
+                    tab_scroll.scroll_to_item(active_item);
+                    let view = window.current_view();
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+            })
             .context_menu(move |menu, window, cx| {
                 let Some(app) = owner.upgrade() else {
                     return menu;
@@ -3960,8 +4455,7 @@ impl Mdpeek {
                     .contains(&point)
                     .then(|| {
                         (0..count).find(|index| {
-                            // The overflow strip has a leading spacer before RTL tabs.
-                            let item = if rtl { count - index } else { *index };
+                            let item = tab_item(*index, count, rtl);
                             scroll.bounds_for_item(item).is_some_and(|mut bounds| {
                                 bounds.origin += scroll.offset();
                                 bounds.contains(&point)
@@ -4036,7 +4530,7 @@ impl Mdpeek {
     }
 
     pub(crate) fn workspace_width(&self, width: Pixels) -> Pixels {
-        if self.reading_mode || self.focus_mode {
+        if self.distraction_free() {
             return width;
         }
         let sidebar = if self.space.sidebar_visible {
@@ -4250,15 +4744,30 @@ impl Mdpeek {
             return div().into_any_element();
         };
         let active = document.read(cx);
-        let label = match active.kind {
-            DocumentKind::Markdown => "Outline",
-            DocumentKind::PlainText => "Paragraphs",
-            DocumentKind::Json => "JSON keys",
+        let (label, empty_message) = match active.kind {
+            DocumentKind::Markdown => ("Outline", "No headings or tasks yet"),
+            DocumentKind::PlainText => ("Paragraphs", "No paragraphs yet"),
+            DocumentKind::Json => ("JSON keys", "No JSON keys to show"),
             _ => return div().into_any_element(),
         };
         let outline = active.outline(cx);
         if outline.headings.is_empty() && outline.tasks.is_empty() {
-            return div().into_any_element();
+            return if self.space.root_dir.is_none() {
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .px_3()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(cx.theme().sidebar_border)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                    .child(empty_message)
+                    .into_any_element()
+            } else {
+                div().into_any_element()
+            };
         }
         v_flex()
             .w_full()
@@ -4692,7 +5201,7 @@ impl Render for Mdpeek {
             });
         }
         let workspace_width = self.workspace_width(width);
-        let bare = self.reading_mode || self.focus_mode;
+        let bare = self.distraction_free();
         let tab_layout = (width, self.space.active, self.space.documents.len());
         if !bare && self.tab_layout != Some(tab_layout) {
             self.tab_layout = Some(tab_layout);
@@ -4702,10 +5211,10 @@ impl Render for Mdpeek {
             .id("mdpeek-root")
             .key_context("Mdpeek")
             .track_focus(&self.focus_handle)
-            .when(self.focus_mode, |this| {
+            .when(bare, |this| {
                 this.capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
-                        this.toggle_focus_mode(window, cx);
+                        this.exit_distraction_free(window, cx);
                         cx.stop_propagation();
                     }
                 }))
@@ -4751,6 +5260,12 @@ impl Render for Mdpeek {
             }))
             .on_action(cx.listener(|this, _: &WorkspaceReplace, window, cx| {
                 this.open_workspace_replace(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &WorkspaceTasks, window, cx| {
+                this.open_task_inbox(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FindBacklinks, window, cx| {
+                this.open_backlinks(window, cx);
             }))
             .on_action(cx.listener(|this, _: &GoToLine, window, cx| {
                 this.open_go_to_line(window, cx);
@@ -4978,15 +5493,19 @@ impl Render for Mdpeek {
             .when(!bare && self.status_message.is_some(), |this| {
                 this.child(self.render_status_message(cx))
             })
-            .when(self.focus_mode, |this| {
+            .when(bare, |this| {
                 this.child(
                     div().absolute().top_2().right_2().child(
-                        Button::new("exit-focus-mode")
+                        Button::new("exit-distraction-free")
                             .ghost()
                             .small()
-                            .label("Exit focus (Esc)")
+                            .label(if self.focus_mode {
+                                "Exit focus (Esc)"
+                            } else {
+                                "Exit reading (Esc)"
+                            })
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_focus_mode(window, cx);
+                                this.exit_distraction_free(window, cx);
                             })),
                     ),
                 )
