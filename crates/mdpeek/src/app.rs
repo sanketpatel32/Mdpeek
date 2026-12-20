@@ -140,7 +140,7 @@ pub struct Mdpeek {
     version_picker: Entity<CommandState>,
     templates_picker: Entity<CommandState>,
     search_results: Vec<SearchMatch>,
-    reading_mode: bool,
+    reading_mode: Option<(WeakEntity<DocumentView>, ViewMode)>,
     focus_mode: bool,
     settings: AppSettings,
     update_checking: bool,
@@ -442,7 +442,7 @@ impl Mdpeek {
             version_picker: cx.new(|cx| CommandState::new(window, cx)),
             templates_picker: cx.new(|cx| CommandState::new(window, cx)),
             search_results: Vec::new(),
-            reading_mode: false,
+            reading_mode: None,
             focus_mode: false,
             settings: load_settings(),
             update_checking: false,
@@ -1038,7 +1038,7 @@ impl Mdpeek {
         self.space.documents.remove(index);
         if self.space.documents.is_empty() {
             self.focus_mode = false;
-            self.reading_mode = false;
+            self.exit_reading(cx);
         }
         if let Some(path) = document.read(cx).path.clone() {
             self.space.closed_paths.push(path);
@@ -3434,18 +3434,29 @@ impl Mdpeek {
     }
 
     fn toggle_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.space.documents.is_empty() {
+        if self.reading_mode.is_some() {
+            self.exit_reading(cx);
+            self.focus_active(window, cx);
+            cx.notify();
             return;
         }
-        self.reading_mode = !self.reading_mode;
-        if self.reading_mode {
-            self.focus_mode = false;
-            if let Some(document) = self.active_document() {
-                document.update(cx, |document, cx| document.show_preview(cx));
-            }
-        }
+        let Some(document) = self.active_document() else {
+            return;
+        };
+        self.focus_mode = false;
+        self.reading_mode = Some((document.downgrade(), document.read(cx).mode()));
+        document.update(cx, |document, cx| document.show_preview(cx));
         self.focus_handle.focus(window, cx);
         cx.notify();
+    }
+
+    fn exit_reading(&mut self, cx: &mut Context<Self>) {
+        if let Some((document, mode)) = self.reading_mode.take()
+            && let Some(document) = document.upgrade()
+            && self.open_documents().any(|entry| *entry == document)
+        {
+            document.update(cx, |document, cx| document.set_mode(mode, cx));
+        }
     }
 
     fn toggle_focus_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3454,10 +3465,18 @@ impl Mdpeek {
         }
         self.focus_mode = !self.focus_mode;
         if self.focus_mode {
-            self.reading_mode = false;
+            self.exit_reading(cx);
         }
         self.clear_status(cx);
         self.focus_active(window, cx);
+    }
+
+    fn exit_distraction_free(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading_mode.is_some() {
+            self.toggle_reading(window, cx);
+        } else {
+            self.toggle_focus_mode(window, cx);
+        }
     }
 
     fn open_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3572,7 +3591,7 @@ impl Mdpeek {
     }
 
     pub(crate) fn distraction_free(&self) -> bool {
-        self.reading_mode || self.focus_mode
+        self.reading_mode.is_some() || self.focus_mode
     }
 
     fn toggle_pin(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -4099,7 +4118,7 @@ impl Mdpeek {
     }
 
     pub(crate) fn workspace_width(&self, width: Pixels) -> Pixels {
-        if self.reading_mode || self.focus_mode {
+        if self.distraction_free() {
             return width;
         }
         let sidebar = if self.space.sidebar_visible {
@@ -4755,7 +4774,7 @@ impl Render for Mdpeek {
             });
         }
         let workspace_width = self.workspace_width(width);
-        let bare = self.reading_mode || self.focus_mode;
+        let bare = self.distraction_free();
         let tab_layout = (width, self.space.active, self.space.documents.len());
         if !bare && self.tab_layout != Some(tab_layout) {
             self.tab_layout = Some(tab_layout);
@@ -4765,10 +4784,10 @@ impl Render for Mdpeek {
             .id("mdpeek-root")
             .key_context("Mdpeek")
             .track_focus(&self.focus_handle)
-            .when(self.focus_mode, |this| {
+            .when(bare, |this| {
                 this.capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
-                        this.toggle_focus_mode(window, cx);
+                        this.exit_distraction_free(window, cx);
                         cx.stop_propagation();
                     }
                 }))
@@ -5041,15 +5060,19 @@ impl Render for Mdpeek {
             .when(!bare && self.status_message.is_some(), |this| {
                 this.child(self.render_status_message(cx))
             })
-            .when(self.focus_mode, |this| {
+            .when(bare, |this| {
                 this.child(
                     div().absolute().top_2().right_2().child(
-                        Button::new("exit-focus-mode")
+                        Button::new("exit-distraction-free")
                             .ghost()
                             .small()
-                            .label("Exit focus (Esc)")
+                            .label(if self.focus_mode {
+                                "Exit focus (Esc)"
+                            } else {
+                                "Exit reading (Esc)"
+                            })
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_focus_mode(window, cx);
+                                this.exit_distraction_free(window, cx);
                             })),
                     ),
                 )

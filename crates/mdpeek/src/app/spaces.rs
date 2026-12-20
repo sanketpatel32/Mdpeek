@@ -224,7 +224,7 @@ impl Mdpeek {
                 this.other_spaces
                     .insert(this.active_space, OtherSpace::Live(previous));
                 this.active_space = this.other_spaces.len();
-                this.reading_mode = false;
+                this.exit_reading(cx);
                 this.focus_mode = false;
                 this.refresh_space(window, cx);
             } else {
@@ -429,7 +429,7 @@ impl Mdpeek {
             self.space.terminal.visible = false;
             self.focus_active(window, cx);
         } else {
-            self.reading_mode = false;
+            self.exit_reading(cx);
             self.focus_mode = false;
             if self.space.terminal.tabs.is_empty() {
                 self.new_terminal(window, cx);
