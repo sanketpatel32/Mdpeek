@@ -1,5 +1,8 @@
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 use markdown::mdast::Node;
 
@@ -136,9 +139,13 @@ pub(crate) fn backlink_offsets(
     let Some(tree) = parse_markdown_root(source) else {
         return Vec::new();
     };
+    let mut definitions = HashMap::new();
+    for node in &tree.children {
+        collect_link_definitions(node, &mut definitions);
+    }
     let mut offsets = Vec::new();
     for node in &tree.children {
-        visit_inline_links(node, source, &mut |target, offset, kind| {
+        visit_links(node, source, &definitions, &mut |target, offset, kind| {
             if preview_link_path(target, Some(document_dir), kind)
                 .is_some_and(|path| path.is_file() && file_identity(&path) == target_identity)
             {
@@ -149,11 +156,35 @@ pub(crate) fn backlink_offsets(
     offsets
 }
 
-fn visit_inline_links(node: &Node, source: &str, visit: &mut impl FnMut(&str, usize, LinkKind)) {
+fn collect_link_definitions<'a>(node: &'a Node, definitions: &mut HashMap<&'a str, &'a str>) {
+    if let Node::Definition(definition) = node {
+        definitions
+            .entry(definition.identifier.as_str())
+            .or_insert(definition.url.as_str());
+    } else if let Some(children) = node.children() {
+        for child in children {
+            collect_link_definitions(child, definitions);
+        }
+    }
+}
+
+fn visit_links(
+    node: &Node,
+    source: &str,
+    definitions: &HashMap<&str, &str>,
+    visit: &mut impl FnMut(&str, usize, LinkKind),
+) {
     match node {
         Node::Link(link) => {
             if let Some(position) = &link.position {
                 visit(&link.url, position.start.offset, LinkKind::Markdown);
+            }
+        }
+        Node::LinkReference(link) => {
+            if let Some(position) = &link.position
+                && let Some(target) = definitions.get(link.identifier.as_str())
+            {
+                visit(target, position.start.offset, LinkKind::Markdown);
             }
         }
         Node::Text(text) => {
@@ -175,7 +206,7 @@ fn visit_inline_links(node: &Node, source: &str, visit: &mut impl FnMut(&str, us
         _ => {
             if let Some(children) = node.children() {
                 for child in children {
-                    visit_inline_links(child, source, visit);
+                    visit_links(child, source, definitions, visit);
                 }
             }
         }
@@ -205,6 +236,22 @@ fn percent_decode(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backlinks_follow_reference_links_to_the_first_matching_definition() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("plan.md");
+        std::fs::write(&target, "# Plan").unwrap();
+        let source = "Café [label][Plan Ref]\n\n[plan ref][] and [PLAN REF]\n\n![image][plan ref]\n\n[unresolved][missing]\n\n[PLAN   REF]: plan.md#plan\n[plan ref]: elsewhere.md";
+        assert_eq!(
+            backlink_offsets(source, root.path(), &file_identity(&target)),
+            [
+                source.find("[label]").unwrap(),
+                source.find("[plan ref][]").unwrap(),
+                source.find("[PLAN REF]").unwrap(),
+            ]
+        );
+    }
 
     #[test]
     fn percent_decode_preserves_unescaped_unicode() {
