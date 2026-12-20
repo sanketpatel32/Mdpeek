@@ -356,54 +356,53 @@ impl Mdpeek {
                         .child(IconName::ChevronDown)
                 },
             )
-            .dropdown_menu(move |menu, _, cx| {
-                let Some(app) = owner.upgrade() else {
-                    return menu;
-                };
-                let app = app.read(cx);
-                let mut others = app.other_spaces.iter();
-                let mut menu = menu.label("Spaces");
-                for index in 0..=app.other_spaces.len() {
-                    let checked = index == app.active_space;
-                    let name = if checked {
-                        &app.space.name
-                    } else {
-                        others.next().unwrap().name()
-                    };
-                    let owner = owner.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(name.to_owned())
-                            .checked(checked)
-                            .on_click(move |_, window, cx| {
-                                _ = owner
-                                    .update(cx, |this, cx| this.switch_space(index, window, cx));
-                            }),
-                    );
-                }
-                let create = owner.clone();
-                let rename = owner.clone();
-                let remove = owner.clone();
-                menu.separator()
-                    .item(
-                        PopupMenuItem::new("New Space…").on_click(move |_, window, cx| {
-                            _ = create
-                                .update(cx, |this, cx| this.edit_space_name(true, window, cx));
-                        }),
-                    )
-                    .item(
-                        PopupMenuItem::new("Rename Space…").on_click(move |_, window, cx| {
-                            _ = rename
-                                .update(cx, |this, cx| this.edit_space_name(false, window, cx));
-                        }),
-                    )
-                    .item(
-                        PopupMenuItem::new("Remove Space…")
-                            .disabled(app.other_spaces.is_empty())
-                            .on_click(move |_, window, cx| {
-                                _ = remove.update(cx, |this, cx| this.remove_space(window, cx));
-                            }),
-                    )
-            })
+            .dropdown_menu(move |menu, _, cx| Self::spaces_menu(menu, &owner, cx))
+    }
+
+    pub(super) fn spaces_menu(menu: PopupMenu, owner: &WeakEntity<Self>, cx: &App) -> PopupMenu {
+        let Some(app) = owner.upgrade() else {
+            return menu;
+        };
+        let app = app.read(cx);
+        let mut others = app.other_spaces.iter();
+        let mut menu = menu.scrollable(true).label("Spaces");
+        for index in 0..=app.other_spaces.len() {
+            let checked = index == app.active_space;
+            let name = if checked {
+                &app.space.name
+            } else {
+                others.next().unwrap().name()
+            };
+            let owner = owner.clone();
+            menu = menu.item(
+                PopupMenuItem::new(name.to_owned())
+                    .checked(checked)
+                    .on_click(move |_, window, cx| {
+                        _ = owner.update(cx, |this, cx| this.switch_space(index, window, cx));
+                    }),
+            );
+        }
+        let create = owner.clone();
+        let rename = owner.clone();
+        let remove = owner.clone();
+        menu.separator()
+            .item(
+                PopupMenuItem::new("New Space…").on_click(move |_, window, cx| {
+                    _ = create.update(cx, |this, cx| this.edit_space_name(true, window, cx));
+                }),
+            )
+            .item(
+                PopupMenuItem::new("Rename Space…").on_click(move |_, window, cx| {
+                    _ = rename.update(cx, |this, cx| this.edit_space_name(false, window, cx));
+                }),
+            )
+            .item(
+                PopupMenuItem::new("Remove Space…")
+                    .disabled(app.other_spaces.is_empty())
+                    .on_click(move |_, window, cx| {
+                        _ = remove.update(cx, |this, cx| this.remove_space(window, cx));
+                    }),
+            )
     }
 
     fn terminal_cwd(&self, cx: &App) -> PathBuf {

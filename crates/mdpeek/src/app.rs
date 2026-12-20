@@ -10,8 +10,8 @@ use std::{
 
 use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
-    StyledExt as _, Theme, ThemeMode, WindowExt as _,
+    ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Selectable as _,
+    Sizable as _, StyledExt as _, Theme, ThemeMode, WindowExt as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     command::{Command, CommandGroup, CommandItem, CommandState},
@@ -3784,7 +3784,7 @@ impl Mdpeek {
             .menu("New Excalidraw", Box::new(NewDrawing))
     }
 
-    fn workspace_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn workspace_menu(&self, spaces_in_overflow: bool, cx: &Context<Self>) -> impl IntoElement {
         let owner = cx.weak_entity();
         let file = self
             .active_document()
@@ -3796,7 +3796,7 @@ impl Mdpeek {
             .icon(IconName::Ellipsis)
             .accessibility_label("More actions")
             .tooltip("More actions")
-            .dropdown_menu(move |mut menu, _, cx| {
+            .dropdown_menu(move |mut menu, window, cx| {
                 menu = Self::new_tab_menu(
                     menu.scrollable(true)
                         .menu("Command palette", Box::new(CommandPalette))
@@ -3805,6 +3805,12 @@ impl Mdpeek {
                 .menu("Open file", Box::new(OpenFile))
                 .menu("Open folder", Box::new(OpenFolder))
                 .menu("Quick open", Box::new(QuickOpen));
+                if spaces_in_overflow {
+                    let spaces_owner = owner.clone();
+                    menu = menu.submenu("Spaces", window, cx, move |menu, _, cx| {
+                        Self::spaces_menu(menu, &spaces_owner, cx)
+                    });
+                }
                 if let Some(path) = file.clone() {
                     let pinned = owner
                         .upgrade()
@@ -3841,6 +3847,7 @@ impl Mdpeek {
     }
 
     fn render_header(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+        let show_spaces = width >= px(560.) || self.space.sidebar_visible;
         let active = self.active_document();
         let markdown = active
             .as_ref()
@@ -3888,9 +3895,7 @@ impl Mdpeek {
                         this.focus_active(window, cx);
                     })),
             )
-            .when(width >= px(560.) || self.space.sidebar_visible, |bar| {
-                bar.child(self.render_spaces(width, cx))
-            })
+            .when(show_spaces, |bar| bar.child(self.render_spaces(width, cx)))
             .child(
                 div()
                     .flex_1()
@@ -3947,13 +3952,28 @@ impl Mdpeek {
             .when_some(text_options, |bar, (kind, format)| {
                 bar.child(self.text_menu(kind, format, cx))
             })
-            .child(self.workspace_menu(cx))
+            .child(self.workspace_menu(!show_spaces, cx))
     }
 
     fn render_tab_bar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let compact = width < px(380.);
-        // Reserve space for the header controls before truncating the tab label.
-        let controls_width = if compact { px(232.) } else { px(256.) };
+        let tab_scroll = self.tab_scroll.clone();
+        let fit_tab = |width: Pixels| width.clamp(px(48.), px(216.));
+        let tab_width = fit_tab(tab_scroll.bounds().size.width);
+        let count = self.space.documents.len();
+        let active = self.space.active;
+        let tab_item = move |index: usize, count: usize, rtl| {
+            if rtl {
+                count - 1 - index + usize::from(!compact || count > 1)
+            } else {
+                index
+            }
+        };
+        let active_item = tab_item(
+            active,
+            count,
+            gpui_kit::base::LayoutDirection::global(cx).is_rtl(),
+        );
         let documents = self.space.documents.iter().enumerate().map(|(index, doc)| {
             let document = doc.read(cx);
             let title = document.title();
@@ -3961,6 +3981,7 @@ impl Mdpeek {
             let close = Button::new(("close-tab", index))
                 .ghost()
                 .small()
+                .when(compact, |button| button.xsmall())
                 .icon(IconName::Close)
                 .when(index == self.space.active, |button| {
                     button.text_color(cx.theme().primary_foreground)
@@ -3997,12 +4018,13 @@ impl Mdpeek {
         });
         let tabs = TabBar::new("documents")
             .w_full()
+            .min_w_0()
             .pill()
             .small()
-            .menu(self.space.documents.len() > 1)
-            .max_width((width - controls_width).clamp(px(68.), px(216.)))
+            .menu(count > 1)
+            .max_width(tab_width)
             .track_scroll(&self.tab_scroll)
-            .selected_index(self.space.active)
+            .selected_index(active)
             .on_click(cx.listener(|this, index: &usize, window, cx| {
                 this.select_tab(*index, window, cx);
             }))
@@ -4024,10 +4046,18 @@ impl Mdpeek {
         div()
             .id("document-tab-strip")
             .w_full()
+            .relative()
             .on_mouse_down(MouseButton::Right, move |event, _, _| {
                 clicked.set(Some(event.position))
             })
             .child(tabs)
+            .on_prepaint(move |_, window, _| {
+                if fit_tab(tab_scroll.bounds().size.width) != tab_width {
+                    tab_scroll.scroll_to_item(active_item);
+                    let view = window.current_view();
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+            })
             .context_menu(move |menu, window, cx| {
                 let Some(app) = owner.upgrade() else {
                     return menu;
@@ -4042,8 +4072,7 @@ impl Mdpeek {
                     .contains(&point)
                     .then(|| {
                         (0..count).find(|index| {
-                            // The overflow strip has a leading spacer before RTL tabs.
-                            let item = if rtl { count - index } else { *index };
+                            let item = tab_item(*index, count, rtl);
                             scroll.bounds_for_item(item).is_some_and(|mut bounds| {
                                 bounds.origin += scroll.offset();
                                 bounds.contains(&point)
