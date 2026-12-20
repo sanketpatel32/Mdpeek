@@ -1263,6 +1263,69 @@ impl Mdpeek {
         let Some(document) = self.active_document() else {
             return;
         };
+        if document.read(cx).path.is_none() {
+            self.set_status("Save the document before reloading", cx);
+        } else if document.read(cx).is_dirty() {
+            self.confirm_reload_document(document, window, cx);
+        } else {
+            self.reload_document(document, window, cx);
+        }
+    }
+
+    fn confirm_reload_document(
+        &mut self,
+        document: Entity<DocumentView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let message = format!(
+            "Reload {} and discard its unsaved changes?",
+            document.read(cx).title()
+        );
+        let owner = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let owner = owner.clone();
+            let document = document.clone();
+            let message = message.clone();
+            dialog
+                .title("Unsaved changes")
+                .centered()
+                .w(px(440.))
+                .content(move |content, _, _| content.child(div().text_sm().child(message.clone())))
+                .footer(
+                    DialogFooter::new()
+                        .flex_wrap()
+                        .child(
+                            Button::new("reload-cancel")
+                                .outline()
+                                .label("Cancel")
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("reload-discard")
+                                .primary()
+                                .label("Discard and reload")
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    _ = owner.update(cx, |this, cx| {
+                                        if this.space.documents.contains(&document) {
+                                            this.reload_document(document.clone(), window, cx);
+                                        }
+                                    });
+                                }),
+                        ),
+                )
+        });
+    }
+
+    fn reload_document(
+        &mut self,
+        document: Entity<DocumentView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let result = document.update(cx, |document, cx| document.reload_from_disk(window, cx));
         match result {
             Ok(()) => self.set_status("Reloaded from disk", cx),
