@@ -189,19 +189,121 @@ impl PdfView {
         cx.notify();
     }
 
+    fn navigable_page_count(&self) -> Option<usize> {
+        self.document
+            .as_ref()
+            .filter(|_| !self.loading)
+            .map(|pdf| pdf.page_count())
+    }
+
     fn turn_page(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pdf) = self.document.as_ref().filter(|_| !self.loading) else {
+        let Some(count) = self.navigable_page_count() else {
             return;
         };
-        let index = self
-            .page_index
-            .saturating_add_signed(step)
-            .min(pdf.page_count() - 1);
+        let index = self.page_index.saturating_add_signed(step).min(count - 1);
+        self.go_to_page(index, window, cx);
+    }
+
+    fn go_to_page(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index != self.page_index {
             self.draft = None;
             self.viewport.set_offset(point(px(0.), px(0.)));
             self.load_page(index, window, cx);
         }
+    }
+
+    fn open_page_picker(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(count) = self.navigable_page_count() else {
+            return;
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Page number"));
+        let focus = input.focus_handle(cx);
+        let invalid = Rc::new(Cell::new(false));
+        let submit = {
+            let invalid = invalid.clone();
+            move |this: &mut Self,
+                  value: SharedString,
+                  window: &mut Window,
+                  cx: &mut Context<Self>| {
+                let Some(index) = this
+                    .navigable_page_count()
+                    .and_then(|count| parse_page_index(&value, count))
+                else {
+                    invalid.set(true);
+                    window.refresh();
+                    return;
+                };
+                window.close_dialog(cx);
+                this.go_to_page(index, window, cx);
+                let focus = this.focus.clone();
+                window.defer(cx, move |window, cx| focus.focus(window, cx));
+            }
+        };
+        cx.subscribe_in(&input, window, {
+            let submit = submit.clone();
+            move |this, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    submit(this, input.read(cx).value(), window, cx);
+                }
+            }
+        })
+        .detach();
+        let owner = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let input = input.clone();
+            let owner = owner.clone();
+            let submit = submit.clone();
+            let invalid = invalid.clone();
+            dialog
+                .title("Go to page")
+                .w(px(280.))
+                .content(move |content, _, cx| {
+                    let field = input.clone();
+                    let owner = owner.clone();
+                    let submit = submit.clone();
+                    let invalid = invalid.get();
+                    content.child(
+                        v_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(if invalid {
+                                        cx.theme().danger
+                                    } else {
+                                        cx.theme().muted_foreground
+                                    })
+                                    .child(if invalid {
+                                        format!("Invalid page number. Enter 1 to {count}.")
+                                    } else {
+                                        format!("Enter a page number from 1 to {count}.")
+                                    }),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        Input::new(&input)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .aria_label("Page number"),
+                                    )
+                                    .child(
+                                        Button::new("confirm-pdf-page")
+                                            .primary()
+                                            .label("Go")
+                                            .on_click(move |_, window, cx| {
+                                                let value = field.read(cx).value();
+                                                _ = owner.update(cx, |this, cx| {
+                                                    submit(this, value, window, cx);
+                                                });
+                                            }),
+                                    ),
+                            ),
+                    )
+                })
+        });
+        window.defer(cx, move |window, cx| focus.focus(window, cx));
     }
 
     // Replace only the raster. Keep the scroll position, annotation space and current
@@ -494,10 +596,10 @@ impl PdfView {
     #[inline(never)]
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let border = cx.theme().border;
-        let muted = cx.theme().muted_foreground;
         let controls = cx.theme().title_bar;
         let inkable = self.page.is_some() && !self.saving;
         let count = self.document.as_ref().map_or(0, |pdf| pdf.page_count());
+        let current = self.page_index + 1;
         h_flex()
             .flex_wrap()
             .gap_2()
@@ -521,11 +623,26 @@ impl PdfView {
                                 cx.listener(|this, _, window, cx| this.turn_page(-1, window, cx)),
                             ),
                     )
-                    .child(div().text_xs().text_color(muted).child(if count == 0 {
-                        "PDF".into()
-                    } else {
-                        format!("{} / {count}", self.page_index + 1)
-                    }))
+                    .child(
+                        Button::new("pdf-go-to-page")
+                            .small()
+                            .ghost()
+                            .label(if count == 0 {
+                                "PDF".into()
+                            } else {
+                                format!("{current} / {count}")
+                            })
+                            .accessibility_label(if count == 0 {
+                                "Go to page".into()
+                            } else {
+                                format!("Go to page, current page {current} of {count}")
+                            })
+                            .tooltip("Go to page (G)")
+                            .disabled(self.loading || count == 0)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_page_picker(window, cx);
+                            })),
+                    )
                     .child(
                         Button::new("pdf-next")
                             .small()
@@ -855,6 +972,7 @@ impl Render for PdfView {
                 match event.keystroke.key.as_str() {
                     "left" | "pageup" => this.turn_page(-1, window, cx),
                     "right" | "pagedown" => this.turn_page(1, window, cx),
+                    "g" => this.open_page_picker(window, cx),
                     "n" if this.page.is_some() && !this.saving => {
                         this.open_note((0.5, 0.5), window, cx)
                     }
@@ -869,6 +987,11 @@ impl Render for PdfView {
                 |view| view.child(self.render_status(cx)),
             )
     }
+}
+
+fn parse_page_index(value: &str, count: usize) -> Option<usize> {
+    let index = value.trim().parse::<usize>().ok()?.checked_sub(1)?;
+    (index < count).then_some(index)
 }
 
 fn raster_width(width: Pixels, scale: f32) -> u32 {
@@ -932,7 +1055,21 @@ fn paint_mark(
 
 #[cfg(test)]
 mod tests {
-    use super::{px, raster_width};
+    use super::{parse_page_index, px, raster_width};
+
+    #[test]
+    fn page_picker_accepts_first_and_last_page() {
+        assert_eq!(parse_page_index("1", 12), Some(0));
+        assert_eq!(parse_page_index(" 12 ", 12), Some(11));
+    }
+
+    #[test]
+    fn page_picker_rejects_invalid_and_out_of_range_values() {
+        for value in ["0", "13", "page 3", "", "-1"] {
+            assert_eq!(parse_page_index(value, 12), None, "{value:?}");
+        }
+        assert_eq!(parse_page_index("1", 0), None);
+    }
 
     #[test]
     fn raster_tracks_display_density_and_limits_extreme_zoom() {
