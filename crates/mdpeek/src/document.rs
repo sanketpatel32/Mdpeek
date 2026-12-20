@@ -292,7 +292,7 @@ fn collect_open_tasks(node: &Node, tasks: &mut Vec<MarkdownTask>) {
     }
 }
 
-fn parse_markdown_root(source: &str) -> Option<Root> {
+pub(crate) fn parse_markdown_root(source: &str) -> Option<Root> {
     let mut options = ParseOptions::gfm();
     options.constructs.frontmatter = true;
     let Ok(Node::Root(root)) = to_mdast(source, &options) else {

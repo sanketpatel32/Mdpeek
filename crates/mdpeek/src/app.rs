@@ -40,7 +40,7 @@ use crate::settings::{
 use crate::table::{MarkdownTable, emit_table};
 use crate::workspace::{
     SearchMatch, WorkspaceTask, build_file_items, collect_files, collect_workspace_tasks,
-    file_tree_id, resolve_tree_path, search_files, write_file_atomically,
+    file_tree_id, find_backlinks, resolve_tree_path, search_files, write_file_atomically,
 };
 
 mod spaces;
@@ -92,6 +92,8 @@ actions!(
         WorkspaceReplace,
         WorkspaceTasks,
         WorkspaceTaskPick,
+        FindBacklinks,
+        BacklinkPick,
         ToggleReading,
         ToggleFocus,
         ToggleTerminal,
@@ -256,6 +258,7 @@ fn command_palette_entries() -> Vec<(&'static str, &'static str)> {
         ("New JSON file", ""),
         ("New Excalidraw drawing", ""),
         ("Task Inbox", ""),
+        ("Find Backlinks", ""),
     ]
 }
 
@@ -2267,6 +2270,7 @@ impl Mdpeek {
             63 => self.new_file(DocumentKind::Json, window, cx),
             64 => self.new_drawing(window, cx),
             65 => self.open_task_inbox(window, cx),
+            66 => self.open_backlinks(window, cx),
             _ => {}
         }
     }
@@ -3543,6 +3547,133 @@ impl Mdpeek {
         });
     }
 
+    fn open_backlinks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = self.active_document() else {
+            self.set_status("Open a saved Markdown document to find backlinks", cx);
+            return;
+        };
+        let data = document.read(cx);
+        let Some(path) = data
+            .path
+            .clone()
+            .filter(|_| data.kind == DocumentKind::Markdown)
+        else {
+            self.set_status("Open a saved Markdown document to find backlinks", cx);
+            return;
+        };
+        let Some(root) = self.space.root_dir.clone() else {
+            self.set_status("Open a folder to find backlinks", cx);
+            return;
+        };
+        let active_space = self.active_space;
+        let scan = cx.background_executor().spawn({
+            let root = root.clone();
+            let path = path.clone();
+            async move { find_backlinks(&root, &path, 300) }
+        });
+        let document = document.downgrade();
+        cx.spawn_in(window, async move |this, window| {
+            let matches = scan.await;
+            _ = this.update_in(window, |this, window, cx| {
+                if this.active_space == active_space
+                    && this.space.root_dir.as_ref() == Some(&root)
+                    && this.active_document().is_some_and(|active| {
+                        document.upgrade().as_ref() == Some(&active)
+                            && active.read(cx).path.as_ref() == Some(&path)
+                    })
+                {
+                    this.show_backlinks(root, matches, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn show_backlinks(
+        &self,
+        root: PathBuf,
+        matches: Vec<SearchMatch>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let command = cx.new(|cx| CommandState::new(window, cx));
+        let owner = cx.weak_entity();
+        let matches = Rc::new(matches);
+        let focus_on_mount = Rc::new(Cell::new(true));
+        window.open_dialog(cx, move |dialog, _, _| {
+            let command = command.clone();
+            let owner = owner.clone();
+            let matches = matches.clone();
+            let root = root.clone();
+            let focus_on_mount = focus_on_mount.clone();
+            dialog
+                .title("Find Backlinks")
+                .w(px(620.))
+                .content(move |content, window, cx| {
+                    if focus_on_mount.replace(false) {
+                        let command = command.clone();
+                        window.defer(cx, move |window, cx| {
+                            command.read(cx).focus_handle(cx).focus(window, cx);
+                        });
+                    }
+                    let confirm_matches = matches.clone();
+                    let owner = owner.clone();
+                    let empty_message = if matches.is_empty() {
+                        "No backlinks found in this workspace"
+                    } else {
+                        "No matching backlinks"
+                    };
+                    content.child(
+                        Command::new(&command)
+                            .w_full()
+                            .max_h(
+                                (window.viewport_size().height - px(150.)).clamp(px(90.), px(350.)),
+                            )
+                            .bordered(false)
+                            .placeholder("Filter by file or link…")
+                            .highlight_matches(true)
+                            .items(matches.iter().map(|entry| {
+                                let relative =
+                                    entry.path.strip_prefix(&root).unwrap_or(&entry.path);
+                                CommandItem::new()
+                                    .label(format!(
+                                        "{}:{} — {}",
+                                        relative.display(),
+                                        entry.line,
+                                        entry.text
+                                    ))
+                                    .action(Box::new(BacklinkPick))
+                            }))
+                            .empty(move |_, _, _| div().p_3().text_sm().child(empty_message))
+                            .on_confirm(move |index, window, cx| {
+                                let Some(entry) = confirm_matches.get(index.row) else {
+                                    return;
+                                };
+                                let path = entry.path.clone();
+                                let offset = entry.offset;
+                                let owner = owner.clone();
+                                window.close_dialog(cx);
+                                window.defer(cx, move |window, cx| {
+                                    _ = owner.update(cx, |this, cx| {
+                                        let identity = file_identity(&path);
+                                        this.open_path(path, window, cx);
+                                        if let Some(index) = this.document_index(&identity, cx) {
+                                            this.space.documents[index].update(
+                                                cx,
+                                                |document, cx| {
+                                                    document.reveal_offset(offset, window, cx);
+                                                },
+                                            );
+                                            this.focus_active(window, cx);
+                                        }
+                                    });
+                                });
+                            }),
+                    )
+                })
+        });
+    }
+
     fn toggle_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.reading_mode.is_some() {
             self.exit_reading(cx);
@@ -3915,7 +4046,8 @@ impl Mdpeek {
                 .menu("Open file", Box::new(OpenFile))
                 .menu("Open folder", Box::new(OpenFolder))
                 .menu("Quick open", Box::new(QuickOpen))
-                .menu("Task Inbox", Box::new(WorkspaceTasks));
+                .menu("Task Inbox", Box::new(WorkspaceTasks))
+                .menu("Find Backlinks", Box::new(FindBacklinks));
                 if spaces_in_overflow {
                     let spaces_owner = owner.clone();
                     menu = menu.submenu("Spaces", window, cx, move |menu, _, cx| {
@@ -4991,6 +5123,9 @@ impl Render for Mdpeek {
             }))
             .on_action(cx.listener(|this, _: &WorkspaceTasks, window, cx| {
                 this.open_task_inbox(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FindBacklinks, window, cx| {
+                this.open_backlinks(window, cx);
             }))
             .on_action(cx.listener(|this, _: &GoToLine, window, cx| {
                 this.open_go_to_line(window, cx);
