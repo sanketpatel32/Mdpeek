@@ -39,8 +39,8 @@ use crate::settings::{
 };
 use crate::table::{MarkdownTable, emit_table};
 use crate::workspace::{
-    SearchMatch, build_file_items, collect_files, file_tree_id, resolve_tree_path, search_files,
-    write_file_atomically,
+    SearchMatch, WorkspaceTask, build_file_items, collect_files, collect_workspace_tasks,
+    file_tree_id, resolve_tree_path, search_files, write_file_atomically,
 };
 
 mod spaces;
@@ -90,6 +90,8 @@ actions!(
         WorkspaceSearch,
         WorkspaceSearchPick,
         WorkspaceReplace,
+        WorkspaceTasks,
+        WorkspaceTaskPick,
         ToggleReading,
         ToggleFocus,
         ToggleTerminal,
@@ -253,6 +255,7 @@ fn command_palette_entries() -> Vec<(&'static str, &'static str)> {
         ("New text file", ""),
         ("New JSON file", ""),
         ("New Excalidraw drawing", ""),
+        ("Task Inbox", ""),
     ]
 }
 
@@ -2263,6 +2266,7 @@ impl Mdpeek {
             62 => self.new_file(DocumentKind::PlainText, window, cx),
             63 => self.new_file(DocumentKind::Json, window, cx),
             64 => self.new_drawing(window, cx),
+            65 => self.open_task_inbox(window, cx),
             _ => {}
         }
     }
@@ -3433,6 +3437,112 @@ impl Mdpeek {
         });
     }
 
+    fn open_task_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.space.root_dir.clone() else {
+            self.set_status("Open a folder to use the Task Inbox", cx);
+            return;
+        };
+        let active_space = self.active_space;
+        let scan = cx.background_executor().spawn({
+            let root = root.clone();
+            async move { collect_workspace_tasks(&root, 300) }
+        });
+        cx.spawn_in(window, async move |this, window| {
+            let tasks = scan.await;
+            _ = this.update_in(window, |this, window, cx| {
+                if this.active_space == active_space && this.space.root_dir.as_ref() == Some(&root)
+                {
+                    this.show_task_inbox(root, tasks, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn show_task_inbox(
+        &self,
+        root: PathBuf,
+        tasks: Vec<WorkspaceTask>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let command = cx.new(|cx| CommandState::new(window, cx));
+        let owner = cx.weak_entity();
+        let tasks = Rc::new(tasks);
+        let focus_on_mount = Rc::new(Cell::new(true));
+        window.open_dialog(cx, move |dialog, _, _| {
+            let command = command.clone();
+            let owner = owner.clone();
+            let tasks = tasks.clone();
+            let root = root.clone();
+            let focus_on_mount = focus_on_mount.clone();
+            dialog
+                .title("Task Inbox")
+                .w(px(620.))
+                .content(move |content, window, cx| {
+                    if focus_on_mount.replace(false) {
+                        let command = command.clone();
+                        window.defer(cx, move |window, cx| {
+                            command.read(cx).focus_handle(cx).focus(window, cx);
+                        });
+                    }
+                    let confirm_tasks = tasks.clone();
+                    let root = root.clone();
+                    let owner = owner.clone();
+                    let empty_message = if tasks.is_empty() {
+                        "No unchecked Markdown tasks found in this workspace"
+                    } else {
+                        "No matching tasks"
+                    };
+                    content.child(
+                        Command::new(&command)
+                            .w_full()
+                            .max_h(
+                                (window.viewport_size().height - px(150.)).clamp(px(90.), px(350.)),
+                            )
+                            .bordered(false)
+                            .placeholder("Filter by task or file…")
+                            .highlight_matches(true)
+                            .items(tasks.iter().map(|entry| {
+                                CommandItem::new()
+                                    .label(format!(
+                                        "{}:{} — {}",
+                                        entry.relative_path.display(),
+                                        entry.task.line,
+                                        entry.task.text
+                                    ))
+                                    .action(Box::new(WorkspaceTaskPick))
+                            }))
+                            .empty(move |_, _, _| div().p_3().text_sm().child(empty_message))
+                            .on_confirm(move |index, window, cx| {
+                                let Some(entry) = confirm_tasks.get(index.row) else {
+                                    return;
+                                };
+                                let path = root.join(&entry.relative_path);
+                                let offset = entry.task.source.start;
+                                let owner = owner.clone();
+                                window.close_dialog(cx);
+                                window.defer(cx, move |window, cx| {
+                                    _ = owner.update(cx, |this, cx| {
+                                        let identity = file_identity(&path);
+                                        this.open_path(path, window, cx);
+                                        if let Some(index) = this.document_index(&identity, cx) {
+                                            this.space.documents[index].update(
+                                                cx,
+                                                |document, cx| {
+                                                    document.reveal_offset(offset, window, cx);
+                                                },
+                                            );
+                                            this.focus_active(window, cx);
+                                        }
+                                    });
+                                });
+                            }),
+                    )
+                })
+        });
+    }
+
     fn toggle_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.reading_mode.is_some() {
             self.exit_reading(cx);
@@ -3804,7 +3914,8 @@ impl Mdpeek {
                 )
                 .menu("Open file", Box::new(OpenFile))
                 .menu("Open folder", Box::new(OpenFolder))
-                .menu("Quick open", Box::new(QuickOpen));
+                .menu("Quick open", Box::new(QuickOpen))
+                .menu("Task Inbox", Box::new(WorkspaceTasks));
                 if spaces_in_overflow {
                     let spaces_owner = owner.clone();
                     menu = menu.submenu("Spaces", window, cx, move |menu, _, cx| {
@@ -4877,6 +4988,9 @@ impl Render for Mdpeek {
             }))
             .on_action(cx.listener(|this, _: &WorkspaceReplace, window, cx| {
                 this.open_workspace_replace(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &WorkspaceTasks, window, cx| {
+                this.open_task_inbox(window, cx);
             }))
             .on_action(cx.listener(|this, _: &GoToLine, window, cx| {
                 this.open_go_to_line(window, cx);

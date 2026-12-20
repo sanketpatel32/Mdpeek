@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::tree::TreeItem;
 
+use crate::document::{DocumentKind, MarkdownTask, open_markdown_tasks};
+
 const MAX_ENTRIES: usize = 2_000;
 const MAX_DEPTH: usize = 8;
 const SKIPPED_DIRECTORIES: &[&str] = &[
@@ -110,6 +112,41 @@ fn collect_files_inner(path: &Path, depth: usize, limit: usize, files: &mut Vec<
     }
 }
 
+pub(crate) struct WorkspaceTask {
+    pub relative_path: PathBuf,
+    pub task: MarkdownTask,
+}
+
+pub(crate) fn collect_workspace_tasks(root: &Path, limit: usize) -> Vec<WorkspaceTask> {
+    let mut tasks = Vec::new();
+    for path in collect_files(root, 1_000) {
+        if tasks.len() == limit {
+            break;
+        }
+        if DocumentKind::from_path(&path) != DocumentKind::Markdown
+            || !std::fs::metadata(&path)
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 512_000)
+        {
+            continue;
+        }
+        let (Ok(relative_path), Ok((source, _))) =
+            (path.strip_prefix(root), crate::text_file::read_text(&path))
+        else {
+            continue;
+        };
+        tasks.extend(
+            open_markdown_tasks(&source)
+                .into_iter()
+                .take(limit - tasks.len())
+                .map(|task| WorkspaceTask {
+                    relative_path: relative_path.to_path_buf(),
+                    task,
+                }),
+        );
+    }
+    tasks
+}
+
 #[derive(Clone, Debug)]
 pub struct SearchMatch {
     pub path: PathBuf,
@@ -131,7 +168,7 @@ pub fn search_files(root: &Path, query: &str, limit: usize) -> Vec<SearchMatch> 
     };
     let mut matches = Vec::new();
     for path in collect_files(root, 1_000) {
-        if !crate::document::DocumentKind::from_path(&path).is_text_editable() {
+        if !DocumentKind::from_path(&path).is_text_editable() {
             continue;
         }
         if matches.len() >= limit {
@@ -275,7 +312,42 @@ pub fn write_file_atomically(path: &Path, contents: impl AsRef<[u8]>) -> std::io
 
 #[cfg(test)]
 mod replacement_tests {
-    use super::apply_replacements;
+    use super::{apply_replacements, collect_workspace_tasks};
+
+    #[test]
+    fn workspace_tasks_report_relative_files_and_offsets_in_source_order() {
+        let root = tempfile::tempdir().unwrap();
+        let notes = root.path().join("notes");
+        std::fs::create_dir(&notes).unwrap();
+        let source = "- [x] Done\n  - [ ] Check *café*\n\n```md\n- [ ] Fenced example\n```\n\n* [ ] Star\n+ [ ] Plus\n1. [ ] Numbered\n";
+        std::fs::write(notes.join("plan.md"), source).unwrap();
+        std::fs::write(notes.join("ignored.txt"), "- [ ] Not a Markdown file").unwrap();
+
+        let tasks = collect_workspace_tasks(root.path(), 10);
+        let expected = [
+            ("Check café", 2, "Check *café*"),
+            ("Star", 8, "Star"),
+            ("Plus", 9, "Plus"),
+            ("Numbered", 10, "Numbered"),
+        ];
+        assert_eq!(tasks.len(), expected.len());
+        for (entry, (text, line, original)) in tasks.iter().zip(expected) {
+            assert_eq!(
+                entry.relative_path,
+                std::path::Path::new("notes").join("plan.md")
+            );
+            assert_eq!(entry.task.text, text);
+            assert_eq!(entry.task.line, line);
+            assert_eq!(&source[entry.task.source.clone()], original);
+        }
+        assert_eq!(collect_workspace_tasks(root.path(), 2).len(), 2);
+    }
+
+    #[test]
+    fn workspace_tasks_are_empty_without_markdown_files() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(collect_workspace_tasks(root.path(), 10).is_empty());
+    }
 
     #[test]
     fn workspace_edits_preserve_utf16_and_report_editor_offsets() {
