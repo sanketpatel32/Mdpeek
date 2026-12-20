@@ -106,10 +106,31 @@ fn resolve_local_path(path: &Path, document_dir: &Path, root: Option<&Path>) -> 
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinkKind {
+    Markdown,
+    Wiki,
+}
+
+pub(crate) fn preview_link_path(
+    target: &str,
+    document_dir: Option<&Path>,
+    kind: LinkKind,
+) -> Option<PathBuf> {
+    let mut path = local_target(target)?;
+    if kind == LinkKind::Wiki && path.extension().is_none() {
+        path.set_extension("md");
+    }
+    Some(if let Some(directory) = document_dir {
+        directory.join(path)
+    } else {
+        path
+    })
+}
+
 pub(crate) fn backlink_offsets(
     source: &str,
     document_dir: &Path,
-    root: &Path,
     target_identity: &Path,
 ) -> Vec<usize> {
     let Some(tree) = parse_markdown_root(source) else {
@@ -117,10 +138,9 @@ pub(crate) fn backlink_offsets(
     };
     let mut offsets = Vec::new();
     for node in &tree.children {
-        visit_inline_links(node, source, &mut |target, offset| {
-            if local_target(target)
-                .and_then(|path| resolve_local_path(&path, document_dir, Some(root)))
-                .is_some_and(|path| file_identity(&path) == target_identity)
+        visit_inline_links(node, source, &mut |target, offset, kind| {
+            if preview_link_path(target, Some(document_dir), kind)
+                .is_some_and(|path| path.is_file() && file_identity(&path) == target_identity)
             {
                 offsets.push(offset);
             }
@@ -129,11 +149,11 @@ pub(crate) fn backlink_offsets(
     offsets
 }
 
-fn visit_inline_links(node: &Node, source: &str, visit: &mut impl FnMut(&str, usize)) {
+fn visit_inline_links(node: &Node, source: &str, visit: &mut impl FnMut(&str, usize, LinkKind)) {
     match node {
         Node::Link(link) => {
             if let Some(position) = &link.position {
-                visit(&link.url, position.start.offset);
+                visit(&link.url, position.start.offset, LinkKind::Markdown);
             }
         }
         Node::Text(text) => {
@@ -147,7 +167,7 @@ fn visit_inline_links(node: &Node, source: &str, visit: &mut impl FnMut(&str, us
                         .take_while(|&ch| ch == b'\\')
                         .count();
                     if escapes.is_multiple_of(2) {
-                        visit(target, position.start.offset + offset);
+                        visit(target, position.start.offset + offset, LinkKind::Wiki);
                     }
                 }
             }
@@ -162,7 +182,7 @@ fn visit_inline_links(node: &Node, source: &str, visit: &mut impl FnMut(&str, us
     }
 }
 
-pub(crate) fn percent_decode(value: &str) -> String {
+fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
