@@ -22,7 +22,11 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use markdown::{ParseOptions, mdast::Node, to_mdast};
+use markdown::{
+    ParseOptions,
+    mdast::{Node, Root},
+    to_mdast,
+};
 
 use crate::{
     annotation::{AnnotationStroke, normalized_point, save_annotated_png, stroke_path},
@@ -254,7 +258,13 @@ fn json_outline(text: &str) -> Outline {
     outline
 }
 
-fn collect_open_tasks(node: &Node, tasks: &mut Vec<OutlineEntry>) {
+pub(crate) struct MarkdownTask {
+    pub text: String,
+    pub line: usize,
+    pub source: Range<usize>,
+}
+
+fn collect_open_tasks(node: &Node, tasks: &mut Vec<MarkdownTask>) {
     if let Node::ListItem(item) = node
         && item.checked == Some(false)
         && let Some(first) = item.children.first()
@@ -265,13 +275,13 @@ fn collect_open_tasks(node: &Node, tasks: &mut Vec<OutlineEntry>) {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        tasks.push(OutlineEntry {
-            level: 1,
-            title: if title.is_empty() {
+        tasks.push(MarkdownTask {
+            text: if title.is_empty() {
                 "Untitled task".into()
             } else {
                 title
             },
+            line: position.start.line,
             source: position.start.offset..position.end.offset,
         });
     }
@@ -282,19 +292,44 @@ fn collect_open_tasks(node: &Node, tasks: &mut Vec<OutlineEntry>) {
     }
 }
 
+pub(crate) fn parse_markdown_root(source: &str) -> Option<Root> {
+    let mut options = ParseOptions::gfm();
+    options.constructs.frontmatter = true;
+    let Ok(Node::Root(root)) = to_mdast(source, &options) else {
+        return None;
+    };
+    Some(root)
+}
+
+fn tasks_in_nodes(nodes: &[Node]) -> Vec<MarkdownTask> {
+    let mut tasks = Vec::new();
+    for child in nodes {
+        collect_open_tasks(child, &mut tasks);
+    }
+    tasks
+}
+
+pub(crate) fn open_markdown_tasks(source: &str) -> Vec<MarkdownTask> {
+    parse_markdown_root(source)
+        .map(|root| tasks_in_nodes(&root.children))
+        .unwrap_or_default()
+}
+
 fn markdown_outline(kind: DocumentKind, source: &str) -> Outline {
     if kind != DocumentKind::Markdown {
         return Outline::default();
     }
-    let mut options = ParseOptions::gfm();
-    options.constructs.frontmatter = true;
-    let Ok(Node::Root(root)) = to_mdast(source, &options) else {
+    let Some(root) = parse_markdown_root(source) else {
         return Outline::default();
     };
-    let mut tasks = Vec::new();
-    for child in &root.children {
-        collect_open_tasks(child, &mut tasks);
-    }
+    let tasks = tasks_in_nodes(&root.children)
+        .into_iter()
+        .map(|task| OutlineEntry {
+            level: 1,
+            title: task.text,
+            source: task.source,
+        })
+        .collect();
     let headings = root
         .children
         .into_iter()
@@ -1007,7 +1042,12 @@ impl DocumentView {
         Ok(())
     }
 
-    pub fn reload_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+    pub fn reload_from_disk(
+        &mut self,
+        discard_changes: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
         if let Some(drawing) = &self.drawing {
             drawing.update(cx, |drawing, cx| drawing.refresh(cx));
             return Ok(());
@@ -1016,7 +1056,7 @@ impl DocumentView {
             return Ok(());
         };
         if let Some(pdf) = &self.pdf {
-            pdf.update(cx, |pdf, cx| pdf.reload(window, cx))?;
+            pdf.update(cx, |pdf, cx| pdf.reload(discard_changes, window, cx))?;
             self.modified_at = std::fs::metadata(&path)
                 .and_then(|metadata| metadata.modified())
                 .ok();
@@ -1491,16 +1531,13 @@ impl DocumentView {
                         if let Some(encoded) = url.strip_prefix("mdpeek-wiki:") {
                             let Some(owner) = owner.clone() else { return };
                             let target = decode_wiki_target(encoded);
-                            let target = if Path::new(&target).extension().is_some() {
-                                target
-                            } else {
-                                format!("{target}.md")
-                            };
-                            let path = base
-                                .as_ref()
-                                .map(|base| base.join(&target))
-                                .unwrap_or_else(|| PathBuf::from(&target));
-                            _ = owner.update(cx, |app, cx| app.open_path(path, window, cx));
+                            if let Some(path) = crate::links::preview_link_path(
+                                target.trim(),
+                                base.as_deref(),
+                                crate::links::LinkKind::Wiki,
+                            ) {
+                                _ = owner.update(cx, |app, cx| app.open_path(path, window, cx));
+                            }
                         } else if url.starts_with("http://")
                             || url.starts_with("https://")
                             || url.starts_with("mailto:")
@@ -1510,28 +1547,15 @@ impl DocumentView {
                             _ = document_entity.update(cx, |document, cx| {
                                 document.reveal_fragment(fragment, window, cx);
                             });
-                        } else {
-                            let raw = url.as_str();
-                            let target = raw
-                                .split('#')
-                                .next()
-                                .unwrap_or(raw)
-                                .split('?')
-                                .next()
-                                .unwrap_or(raw);
-                            if target.is_empty() {
-                                return;
-                            }
-                            let decoded = crate::links::percent_decode(target);
-                            let path = base
-                                .as_ref()
-                                .map(|base| base.join(&decoded))
-                                .unwrap_or_else(|| PathBuf::from(&decoded));
-                            if path.exists()
-                                && let Some(owner) = owner.clone()
-                            {
-                                _ = owner.update(cx, |app, cx| app.open_path(path, window, cx));
-                            }
+                        } else if let Some(path) = crate::links::preview_link_path(
+                            url.as_str(),
+                            base.as_deref(),
+                            crate::links::LinkKind::Markdown,
+                        )
+                        .filter(|path| path.exists())
+                            && let Some(owner) = owner.clone()
+                        {
+                            _ = owner.update(cx, |app, cx| app.open_path(path, window, cx));
                         }
                     }
                 })
