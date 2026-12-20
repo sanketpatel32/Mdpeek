@@ -266,4 +266,24 @@ mod tests {
         assert_eq!(versions[1].timestamp_ms, 1_000_000);
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn reads_snapshot_contents_for_comparison_and_reports_a_removed_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("note.md");
+        let current = "Current document text";
+        std::fs::write(&source, current).unwrap();
+        let previous = "# Saved café\n\n- [ ] Task\n";
+        assert!(snapshot_in_root(root.path(), &source, previous, true, 1_000_000).unwrap());
+        let versions = list_versions_in(root.path(), &source);
+        assert_eq!(read_version(&versions[0]).unwrap(), previous);
+        std::fs::write(&versions[0].path, "").unwrap();
+        assert_eq!(read_version(&versions[0]).unwrap(), "");
+        std::fs::remove_file(&versions[0].path).unwrap();
+        assert_eq!(
+            read_version(&versions[0]).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert_eq!(std::fs::read_to_string(source).unwrap(), current);
+    }
 }
