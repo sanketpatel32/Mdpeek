@@ -17,7 +17,7 @@ use gpui_kit::component::{
     command::{Command, CommandGroup, CommandItem, CommandState},
     dialog::DialogFooter,
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
     list::ListItem,
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     notification::Notification,
@@ -2569,7 +2569,7 @@ impl Mdpeek {
                             .w(px(560.))
                             .bordered(false)
                             .rounded(cx.theme().radius_lg)
-                            .placeholder("Restore a saved version...")
+                            .placeholder("Preview a saved version…")
                             .items(versions.iter().map(|version| {
                                 CommandItem::new()
                                     .label(crate::history::version_label(version))
@@ -2585,7 +2585,7 @@ impl Mdpeek {
                                 window.close_dialog(cx);
                                 window.defer(cx, move |window, cx| {
                                     _ = confirm_owner.update(cx, |this, cx| {
-                                        this.restore_version(version, window, cx);
+                                        this.preview_version(version, window, cx);
                                     });
                                 });
                             }),
@@ -2594,32 +2594,145 @@ impl Mdpeek {
         });
     }
 
-    fn restore_version(
+    fn version_document(
         &mut self,
-        version: crate::history::DocumentVersion,
-        window: &mut Window,
+        version: &crate::history::DocumentVersion,
         cx: &mut Context<Self>,
-    ) {
-        let Some(document) = self.active_document() else {
-            return;
-        };
-        let matches_document = document.read_with(cx, |document, _| {
+    ) -> Option<Entity<DocumentView>> {
+        let document = self.active_document().filter(|document| {
+            let document = document.read(cx);
             document.kind == DocumentKind::Markdown
                 && document
                     .path
                     .as_ref()
                     .is_some_and(|path| file_identity(path) == file_identity(&version.source_path))
         });
-        if !matches_document {
+        if document.is_none() {
             self.set_status("Open the document that version belongs to", cx);
-            return;
         }
-        let contents = match crate::history::read_version(&version) {
-            Ok(contents) => contents,
+        document
+    }
+
+    fn preview_version(
+        &mut self,
+        version: crate::history::DocumentVersion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.version_document(&version, cx) else {
+            return;
+        };
+        let snapshot: SharedString = match crate::history::read_version(&version) {
+            Ok(contents) => contents.into(),
             Err(error) => {
                 self.set_status(format!("Could not read version: {error}"), cx);
                 return;
             }
+        };
+        let current = document.read(cx);
+        let current_contents = current.value(cx);
+        let current_label = if current.is_dirty() {
+            format!("{} bytes · Unsaved edits", current_contents.len())
+        } else {
+            format!("{} bytes", current_contents.len())
+        };
+        let snapshot_label = crate::history::version_label(&version);
+        let current_text = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Empty buffer")
+                .default_value(current_contents)
+        });
+        let snapshot_text = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Empty snapshot")
+                .default_value(snapshot.clone())
+        });
+        let owner = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let owner = owner.clone();
+            let version = version.clone();
+            let snapshot = snapshot.clone();
+            let current_text = current_text.clone();
+            let snapshot_text = snapshot_text.clone();
+            let current_label = current_label.clone();
+            let snapshot_label = snapshot_label.clone();
+            dialog
+                .title("Compare saved version")
+                .centered()
+                .w(px(880.))
+                .content(move |content, window, cx| {
+                    let viewport = window.viewport_size();
+                    let stacked = viewport.width < px(620.);
+                    let available = viewport.height - px(186.);
+                    let height = if stacked { available / 2. } else { available };
+                    let height = height.clamp(px(48.), px(400.));
+                    let pane = |title: &'static str, label: &str, state: &Entity<TextareaState>| {
+                        v_flex()
+                            .min_w_0()
+                            .when(stacked, |pane| pane.w_full())
+                            .when(!stacked, |pane| pane.flex_1())
+                            .gap_1()
+                            .child(div().text_sm().font_semibold().child(title))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(label.to_owned()),
+                            )
+                            .child(
+                                Textarea::new(state)
+                                    .h(height)
+                                    .readonly(true)
+                                    .aria_label(title),
+                            )
+                    };
+                    content.child(
+                        h_flex()
+                            .items_start()
+                            .when(stacked, |layout| layout.flex_col())
+                            .gap_3()
+                            .child(pane("Current buffer", &current_label, &current_text))
+                            .child(pane("Saved snapshot", &snapshot_label, &snapshot_text)),
+                    )
+                })
+                .footer(
+                    DialogFooter::new()
+                        .flex_wrap()
+                        .child(
+                            Button::new("version-preview-cancel")
+                                .outline()
+                                .label("Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("version-preview-restore")
+                                .primary()
+                                .label("Restore")
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    _ = owner.update(cx, |this, cx| {
+                                        this.restore_version(
+                                            &version,
+                                            snapshot.to_string(),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        ),
+                )
+        });
+    }
+
+    fn restore_version(
+        &mut self,
+        version: &crate::history::DocumentVersion,
+        contents: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.version_document(version, cx) else {
+            return;
         };
         let current = document.read(cx).value(cx);
         let restore_point_failed =
@@ -2632,7 +2745,7 @@ impl Mdpeek {
         self.focus_active(window, cx);
         let mut message = format!(
             "Restored version from {}; save to write it to disk",
-            crate::history::version_label(&version)
+            crate::history::version_label(version)
         );
         if restore_point_failed {
             message.push_str("; current contents were not backed up");
