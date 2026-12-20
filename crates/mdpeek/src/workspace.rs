@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::component::tree::TreeItem;
 
 use crate::document::{DocumentKind, MarkdownTask, open_markdown_tasks};
+use crate::{links::backlink_offsets, settings::file_identity};
 
 const MAX_ENTRIES: usize = 2_000;
 const MAX_DEPTH: usize = 8;
@@ -117,17 +118,19 @@ pub(crate) struct WorkspaceTask {
     pub task: MarkdownTask,
 }
 
+fn workspace_markdown_files(root: &Path) -> impl Iterator<Item = PathBuf> {
+    collect_files(root, 1_000).into_iter().filter(|path| {
+        DocumentKind::from_path(path) == DocumentKind::Markdown
+            && std::fs::metadata(path)
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 512_000)
+    })
+}
+
 pub(crate) fn collect_workspace_tasks(root: &Path, limit: usize) -> Vec<WorkspaceTask> {
     let mut tasks = Vec::new();
-    for path in collect_files(root, 1_000) {
+    for path in workspace_markdown_files(root) {
         if tasks.len() == limit {
             break;
-        }
-        if DocumentKind::from_path(&path) != DocumentKind::Markdown
-            || !std::fs::metadata(&path)
-                .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 512_000)
-        {
-            continue;
         }
         let (Ok(relative_path), Ok((source, _))) =
             (path.strip_prefix(root), crate::text_file::read_text(&path))
@@ -153,6 +156,53 @@ pub struct SearchMatch {
     pub line: usize,
     pub offset: usize,
     pub text: String,
+}
+
+pub(crate) fn find_backlinks(root: &Path, target: &Path, limit: usize) -> Vec<SearchMatch> {
+    let target = file_identity(target);
+    let mut matches = Vec::new();
+    for path in workspace_markdown_files(root) {
+        if matches.len() == limit {
+            break;
+        }
+        if file_identity(&path) == target {
+            continue;
+        }
+        let Some(directory) = path.parent() else {
+            continue;
+        };
+        let Ok((source, _)) = crate::text_file::read_text(&path) else {
+            continue;
+        };
+        if !source.contains('[') {
+            continue;
+        }
+        let mut line = 1;
+        let mut previous_offset = 0;
+        for offset in backlink_offsets(&source, directory, root, &target)
+            .into_iter()
+            .take(limit - matches.len())
+        {
+            line += source[previous_offset..offset]
+                .bytes()
+                .filter(|&byte| byte == b'\n')
+                .count();
+            previous_offset = offset;
+            matches.push(SearchMatch {
+                path: path.clone(),
+                line,
+                offset,
+                text: source[offset..]
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(120)
+                    .collect(),
+            });
+        }
+    }
+    matches
 }
 
 pub fn search_files(root: &Path, query: &str, limit: usize) -> Vec<SearchMatch> {
@@ -313,6 +363,50 @@ pub fn write_file_atomically(path: &Path, contents: impl AsRef<[u8]>) -> std::io
 #[cfg(test)]
 mod replacement_tests {
     use super::{apply_replacements, collect_workspace_tasks};
+
+    #[test]
+    fn backlinks_resolve_relative_wiki_and_root_links_without_confusing_basenames() {
+        let root = tempfile::tempdir().unwrap();
+        let notes = root.path().join("notes");
+        std::fs::create_dir(&notes).unwrap();
+        let target = root.path().join("plan.md");
+        let duplicate = notes.join("plan.md");
+        let origin = notes.join("origin.markdown");
+        std::fs::write(&target, "# Plan").unwrap();
+        std::fs::write(&duplicate, "# Another plan").unwrap();
+        let source = "Café [relative](../plan.md?view=1#plan)\n\n[[../plan#plan|Wiki]]\n\n[[plan]]\n\n[workspace fallback](notes/plan.md)\n\n`[[../plan]]`\n\n```md\n[code](../plan.md)\n```\n\n[remote](https://example.com/plan.md)\n\n[broken](../missing.md)";
+        std::fs::write(&origin, source).unwrap();
+        std::fs::write(notes.join("ignored.txt"), "[text](../plan.md)").unwrap();
+
+        let matches = super::find_backlinks(root.path(), &target, 10);
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].path, origin);
+        assert_eq!(matches[0].line, 1);
+        assert_eq!(matches[0].offset, "Café ".len());
+        assert_eq!(matches[0].text, "[relative](../plan.md?view=1#plan)");
+        assert_eq!(matches[1].path, origin);
+        assert_eq!(matches[1].line, 3);
+        assert_eq!(matches[1].offset, source.find("[[../plan#plan").unwrap());
+        assert_eq!(super::find_backlinks(root.path(), &target, 1).len(), 1);
+
+        let matches = super::find_backlinks(root.path(), &duplicate, 10);
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].line, 5);
+        assert_eq!(matches[1].line, 7);
+    }
+
+    #[test]
+    fn backlinks_are_empty_when_no_file_links_to_the_target() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("plan.md");
+        std::fs::write(&target, "[Self](plan.md)").unwrap();
+        std::fs::write(
+            root.path().join("other.md"),
+            "Mentions plan.md without a link",
+        )
+        .unwrap();
+        assert!(super::find_backlinks(root.path(), &target, 10).is_empty());
+    }
 
     #[test]
     fn workspace_tasks_report_relative_files_and_offsets_in_source_order() {

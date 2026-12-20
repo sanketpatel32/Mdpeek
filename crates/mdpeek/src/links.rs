@@ -1,6 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use markdown::mdast::Node;
+
+use crate::{document::parse_markdown_root, settings::file_identity};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrokenLink {
     pub line: usize,
@@ -19,8 +23,13 @@ pub fn broken_links(source: &str, document_dir: &Path, root: Option<&Path>) -> V
         if in_fence {
             continue;
         }
-        for target in markdown_targets(line).into_iter().chain(wiki_targets(line)) {
-            if !link_exists(&target, document_dir, root) {
+        for target in markdown_targets(line)
+            .into_iter()
+            .chain(wiki_targets(line).map(|(_, target)| target.to_owned()))
+        {
+            if local_target(&target)
+                .is_some_and(|path| resolve_local_path(&path, document_dir, root).is_none())
+            {
                 broken.push(BrokenLink {
                     line: index + 1,
                     target,
@@ -47,18 +56,17 @@ fn markdown_targets(line: &str) -> Vec<String> {
         .collect()
 }
 
-fn wiki_targets(line: &str) -> Vec<String> {
+fn wiki_targets(text: &str) -> impl Iterator<Item = (usize, &str)> {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     let regex = RE.get_or_init(|| {
-        regex::Regex::new(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]]").expect("wiki link regex")
+        regex::Regex::new(r"\[\[([^\]|\r\n]+)(?:\|([^\]\r\n]+))?\]]").expect("wiki link regex")
     });
     regex
-        .captures_iter(line)
-        .map(|captures| captures[1].trim().to_string())
-        .collect()
+        .captures_iter(text)
+        .filter_map(|captures| Some((captures.get(0)?.start(), captures.get(1)?.as_str().trim())))
 }
 
-fn link_exists(target: &str, document_dir: &Path, root: Option<&Path>) -> bool {
+fn local_target(target: &str) -> Option<PathBuf> {
     let target = target
         .split('#')
         .next()
@@ -73,36 +81,85 @@ fn link_exists(target: &str, document_dir: &Path, root: Option<&Path>) -> bool {
         || target.starts_with("data:")
         || target.starts_with("file://")
     {
-        return true;
+        return None;
     }
-    let target = percent_decode(target);
-    let path = PathBuf::from(target);
-    let base = if path.is_absolute() {
-        path.clone()
-    } else {
-        document_dir.join(&path)
+    Some(PathBuf::from(percent_decode(target)))
+}
+
+fn resolve_local_path(path: &Path, document_dir: &Path, root: Option<&Path>) -> Option<PathBuf> {
+    fn existing_path(path: PathBuf) -> Option<PathBuf> {
+        if path.exists() {
+            return Some(path);
+        }
+        if path.extension().is_some() {
+            return None;
+        }
+        ["md", "markdown"]
+            .into_iter()
+            .map(|extension| path.with_extension(extension))
+            .find(|candidate| candidate.exists())
+    }
+
+    existing_path(document_dir.join(path)).or_else(|| {
+        root.filter(|_| !path.is_absolute())
+            .and_then(|root| existing_path(root.join(path)))
+    })
+}
+
+pub(crate) fn backlink_offsets(
+    source: &str,
+    document_dir: &Path,
+    root: &Path,
+    target_identity: &Path,
+) -> Vec<usize> {
+    let Some(tree) = parse_markdown_root(source) else {
+        return Vec::new();
     };
-    if base.exists() {
-        return true;
+    let mut offsets = Vec::new();
+    for node in &tree.children {
+        visit_inline_links(node, source, &mut |target, offset| {
+            if local_target(target)
+                .and_then(|path| resolve_local_path(&path, document_dir, Some(root)))
+                .is_some_and(|path| file_identity(&path) == target_identity)
+            {
+                offsets.push(offset);
+            }
+        });
     }
-    if base.extension().is_none()
-        && ["md", "markdown"]
-            .iter()
-            .any(|extension| base.with_extension(extension).exists())
-    {
-        return true;
+    offsets
+}
+
+fn visit_inline_links(node: &Node, source: &str, visit: &mut impl FnMut(&str, usize)) {
+    match node {
+        Node::Link(link) => {
+            if let Some(position) = &link.position {
+                visit(&link.url, position.start.offset);
+            }
+        }
+        Node::Text(text) => {
+            if let Some(position) = &text.position
+                && let Some(raw) = source.get(position.start.offset..position.end.offset)
+            {
+                for (offset, target) in wiki_targets(raw) {
+                    let escapes = raw[..offset]
+                        .bytes()
+                        .rev()
+                        .take_while(|&ch| ch == b'\\')
+                        .count();
+                    if escapes.is_multiple_of(2) {
+                        visit(target, position.start.offset + offset);
+                    }
+                }
+            }
+        }
+        _ => {
+            if let Some(children) = node.children() {
+                for child in children {
+                    visit_inline_links(child, source, visit);
+                }
+            }
+        }
     }
-    if let Some(root) = root
-        && !path.is_absolute()
-    {
-        let rooted = root.join(&path);
-        return rooted.exists()
-            || (rooted.extension().is_none()
-                && ["md", "markdown"]
-                    .iter()
-                    .any(|extension| rooted.with_extension(extension).exists()));
-    }
-    false
 }
 
 pub(crate) fn percent_decode(value: &str) -> String {
@@ -112,7 +169,8 @@ pub(crate) fn percent_decode(value: &str) -> String {
     while index < bytes.len() {
         if bytes[index] == b'%'
             && index + 2 < bytes.len()
-            && let Ok(hex) = u8::from_str_radix(&value[index + 1..index + 3], 16)
+            && let Ok(digits) = std::str::from_utf8(&bytes[index + 1..index + 3])
+            && let Ok(hex) = u8::from_str_radix(digits, 16)
         {
             decoded.push(hex);
             index += 3;
@@ -127,6 +185,12 @@ pub(crate) fn percent_decode(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn percent_decode_preserves_unescaped_unicode() {
+        assert_eq!(percent_decode("caf%C3%A9%20notes.md"), "café notes.md");
+        assert_eq!(percent_decode("100%茶.md"), "100%茶.md");
+    }
 
     #[test]
     fn reports_only_missing_links() {
