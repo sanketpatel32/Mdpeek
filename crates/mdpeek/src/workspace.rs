@@ -208,7 +208,7 @@ pub(crate) fn find_backlinks(
         }
         let mut line = 1;
         let mut previous_offset = 0;
-        for offset in backlink_offsets(&source, directory, root, &target)
+        for offset in backlink_offsets(&source, directory, &target)
             .into_iter()
             .take(limit - matches.len())
         {
@@ -417,16 +417,17 @@ mod replacement_tests {
     }
 
     #[test]
-    fn backlinks_resolve_relative_wiki_and_root_links_without_confusing_basenames() {
+    fn backlinks_resolve_relative_and_wiki_links_without_confusing_basenames() {
         let root = tempfile::tempdir().unwrap();
         let notes = root.path().join("notes");
         std::fs::create_dir(&notes).unwrap();
+        std::fs::create_dir(notes.join("plan")).unwrap();
         let target = root.path().join("plan.md");
         let duplicate = notes.join("plan.md");
         let origin = notes.join("origin.markdown");
         std::fs::write(&target, "# Plan").unwrap();
         std::fs::write(&duplicate, "# Another plan").unwrap();
-        let source = "Café [relative](../plan.md?view=1#plan)\n\n[[../plan#plan|Wiki]]\n\n[[plan]]\n\n[workspace fallback](notes/plan.md)\n\n`[[../plan]]`\n\n```md\n[code](../plan.md)\n```\n\n[remote](https://example.com/plan.md)\n\n[broken](../missing.md)";
+        let source = "Café [relative](../plan.md?view=1#plan)\n\n[[../plan#plan|Wiki]]\n\n[[plan]]\n\n[workspace fallback](notes/plan.md)\n\n`[[../plan]]`\n\n```md\n[code](../plan.md)\n```\n\n[remote](https://example.com/plan.md)\n\n[broken](../missing.md)\n\n[extension fallback](../plan)";
         std::fs::write(&origin, source).unwrap();
         std::fs::write(notes.join("ignored.txt"), "[text](../plan.md)").unwrap();
 
@@ -446,9 +447,8 @@ mod replacement_tests {
         );
 
         let matches = super::find_backlinks(root.path(), &duplicate, &open_buffers, 10);
-        assert_eq!(matches.len(), 2);
+        assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].line, 5);
-        assert_eq!(matches[1].line, 7);
     }
 
     #[test]

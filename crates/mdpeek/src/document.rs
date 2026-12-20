@@ -1531,16 +1531,13 @@ impl DocumentView {
                         if let Some(encoded) = url.strip_prefix("mdpeek-wiki:") {
                             let Some(owner) = owner.clone() else { return };
                             let target = decode_wiki_target(encoded);
-                            let target = if Path::new(&target).extension().is_some() {
-                                target
-                            } else {
-                                format!("{target}.md")
-                            };
-                            let path = base
-                                .as_ref()
-                                .map(|base| base.join(&target))
-                                .unwrap_or_else(|| PathBuf::from(&target));
-                            _ = owner.update(cx, |app, cx| app.open_path(path, window, cx));
+                            if let Some(path) = crate::links::preview_link_path(
+                                target.trim(),
+                                base.as_deref(),
+                                crate::links::LinkKind::Wiki,
+                            ) {
+                                _ = owner.update(cx, |app, cx| app.open_path(path, window, cx));
+                            }
                         } else if url.starts_with("http://")
                             || url.starts_with("https://")
                             || url.starts_with("mailto:")
@@ -1550,28 +1547,15 @@ impl DocumentView {
                             _ = document_entity.update(cx, |document, cx| {
                                 document.reveal_fragment(fragment, window, cx);
                             });
-                        } else {
-                            let raw = url.as_str();
-                            let target = raw
-                                .split('#')
-                                .next()
-                                .unwrap_or(raw)
-                                .split('?')
-                                .next()
-                                .unwrap_or(raw);
-                            if target.is_empty() {
-                                return;
-                            }
-                            let decoded = crate::links::percent_decode(target);
-                            let path = base
-                                .as_ref()
-                                .map(|base| base.join(&decoded))
-                                .unwrap_or_else(|| PathBuf::from(&decoded));
-                            if path.exists()
-                                && let Some(owner) = owner.clone()
-                            {
-                                _ = owner.update(cx, |app, cx| app.open_path(path, window, cx));
-                            }
+                        } else if let Some(path) = crate::links::preview_link_path(
+                            url.as_str(),
+                            base.as_deref(),
+                            crate::links::LinkKind::Markdown,
+                        )
+                        .filter(|path| path.exists())
+                            && let Some(owner) = owner.clone()
+                        {
+                            _ = owner.update(cx, |app, cx| app.open_path(path, window, cx));
                         }
                     }
                 })
