@@ -108,9 +108,14 @@ impl PdfView {
         self.focus.clone()
     }
 
-    pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) -> anyhow::Result<()> {
+    pub fn reload(
+        &mut self,
+        discard_changes: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
         anyhow::ensure!(
-            !self.is_dirty() && self.draft.is_none(),
+            discard_changes || (!self.is_dirty() && self.draft.is_none()),
             "save or undo the PDF annotations before reloading"
         );
         anyhow::ensure!(
@@ -119,6 +124,7 @@ impl PdfView {
         );
         self.annotations.clear();
         self.saved.clear();
+        self.draft = None;
         self.document = None;
         self.error = None;
         self.status = None;

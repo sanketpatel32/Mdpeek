@@ -1274,7 +1274,7 @@ impl Mdpeek {
         } else if document.read(cx).is_dirty() {
             self.confirm_reload_document(document, window, cx);
         } else {
-            self.reload_document(document, window, cx);
+            self.reload_document(document, false, window, cx);
         }
     }
 
@@ -1317,7 +1317,12 @@ impl Mdpeek {
                                     window.close_dialog(cx);
                                     _ = owner.update(cx, |this, cx| {
                                         if this.space.documents.contains(&document) {
-                                            this.reload_document(document.clone(), window, cx);
+                                            this.reload_document(
+                                                document.clone(),
+                                                true,
+                                                window,
+                                                cx,
+                                            );
                                         }
                                     });
                                 }),
@@ -1329,10 +1334,13 @@ impl Mdpeek {
     fn reload_document(
         &mut self,
         document: Entity<DocumentView>,
+        discard_changes: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let result = document.update(cx, |document, cx| document.reload_from_disk(window, cx));
+        let result = document.update(cx, |document, cx| {
+            document.reload_from_disk(discard_changes, window, cx)
+        });
         match result {
             Ok(()) => self.set_status("Reloaded from disk", cx),
             Err(error) => self.set_status(format!("Could not reload: {error}"), cx),
@@ -1613,7 +1621,9 @@ impl Mdpeek {
                 continue;
             }
             if document
-                .update(cx, |document, cx| document.reload_from_disk(window, cx))
+                .update(cx, |document, cx| {
+                    document.reload_from_disk(false, window, cx)
+                })
                 .is_ok()
             {
                 self.set_status("Reloaded file changed on disk", cx);
@@ -3390,7 +3400,9 @@ impl Mdpeek {
                 !document.is_dirty() && document.externally_changed()
             });
             if should_reload {
-                _ = document.update(cx, |document, cx| document.reload_from_disk(window, cx));
+                _ = document.update(cx, |document, cx| {
+                    document.reload_from_disk(false, window, cx)
+                });
             }
         }
 

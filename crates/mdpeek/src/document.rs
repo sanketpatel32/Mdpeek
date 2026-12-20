@@ -1042,7 +1042,12 @@ impl DocumentView {
         Ok(())
     }
 
-    pub fn reload_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+    pub fn reload_from_disk(
+        &mut self,
+        discard_changes: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
         if let Some(drawing) = &self.drawing {
             drawing.update(cx, |drawing, cx| drawing.refresh(cx));
             return Ok(());
@@ -1051,7 +1056,7 @@ impl DocumentView {
             return Ok(());
         };
         if let Some(pdf) = &self.pdf {
-            pdf.update(cx, |pdf, cx| pdf.reload(window, cx))?;
+            pdf.update(cx, |pdf, cx| pdf.reload(discard_changes, window, cx))?;
             self.modified_at = std::fs::metadata(&path)
                 .and_then(|metadata| metadata.modified())
                 .ok();
