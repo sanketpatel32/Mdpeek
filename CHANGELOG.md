@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.4.0] - 2026-12-20
+
+- Add **Task Inbox** and **Find Backlinks** commands to scan the workspace off the UI thread (including open unsaved Markdown buffers) and jump directly to unchecked tasks or incoming local/wiki/reference links.
+- Click the PDF page counter or press **G** to jump directly to a 1-based page number.
+- Preview saved version snapshots side-by-side against the current buffer before restoring.
+- Confirm before reloading modified files (including PDF annotations), make Reading mode reversible with **Escape** and a visible exit button, keep **Spaces** accessible in the compact header overflow menu, and show a helpful empty state in the outline sidebar.
+
 ## [4.3.0] - 2026-12-17
 
 - Open or create Excalidraw drawings and watch a local agent edit them live through MCP or the command line.
