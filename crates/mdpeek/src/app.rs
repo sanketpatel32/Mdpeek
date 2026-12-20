@@ -4361,15 +4361,30 @@ impl Mdpeek {
             return div().into_any_element();
         };
         let active = document.read(cx);
-        let label = match active.kind {
-            DocumentKind::Markdown => "Outline",
-            DocumentKind::PlainText => "Paragraphs",
-            DocumentKind::Json => "JSON keys",
+        let (label, empty_message) = match active.kind {
+            DocumentKind::Markdown => ("Outline", "No headings or tasks yet"),
+            DocumentKind::PlainText => ("Paragraphs", "No paragraphs yet"),
+            DocumentKind::Json => ("JSON keys", "No JSON keys to show"),
             _ => return div().into_any_element(),
         };
         let outline = active.outline(cx);
         if outline.headings.is_empty() && outline.tasks.is_empty() {
-            return div().into_any_element();
+            return if self.space.root_dir.is_none() {
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .px_3()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(cx.theme().sidebar_border)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                    .child(empty_message)
+                    .into_any_element()
+            } else {
+                div().into_any_element()
+            };
         }
         v_flex()
             .w_full()
