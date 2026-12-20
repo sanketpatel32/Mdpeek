@@ -1,6 +1,6 @@
 use std::{
     cell::Cell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::Write as _,
     path::{Path as StdPath, PathBuf},
     rc::Rc,
@@ -3566,15 +3566,29 @@ impl Mdpeek {
         });
     }
 
+    fn open_markdown_buffers(&self, cx: &App) -> HashMap<PathBuf, String> {
+        self.space
+            .documents
+            .iter()
+            .filter_map(|document| {
+                let document = document.read(cx);
+                let path = document.path.as_ref()?;
+                (document.kind == DocumentKind::Markdown)
+                    .then(|| (file_identity(path), document.value(cx)))
+            })
+            .collect()
+    }
+
     fn open_task_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.space.root_dir.clone() else {
             self.set_status("Open a folder to use the Task Inbox", cx);
             return;
         };
         let active_space = self.active_space;
+        let open_buffers = self.open_markdown_buffers(cx);
         let scan = cx.background_executor().spawn({
             let root = root.clone();
-            async move { collect_workspace_tasks(&root, 300) }
+            async move { collect_workspace_tasks(&root, &open_buffers, 300) }
         });
         cx.spawn_in(window, async move |this, window| {
             let tasks = scan.await;
@@ -3691,10 +3705,11 @@ impl Mdpeek {
             return;
         };
         let active_space = self.active_space;
+        let open_buffers = self.open_markdown_buffers(cx);
         let scan = cx.background_executor().spawn({
             let root = root.clone();
             let path = path.clone();
-            async move { find_backlinks(&root, &path, 300) }
+            async move { find_backlinks(&root, &path, &open_buffers, 300) }
         });
         let document = document.downgrade();
         cx.spawn_in(window, async move |this, window| {
