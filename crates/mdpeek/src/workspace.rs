@@ -1,4 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use gpui_kit::component::tree::TreeItem;
 
@@ -119,22 +123,41 @@ pub(crate) struct WorkspaceTask {
 }
 
 fn workspace_markdown_files(root: &Path) -> impl Iterator<Item = PathBuf> {
-    collect_files(root, 1_000).into_iter().filter(|path| {
-        DocumentKind::from_path(path) == DocumentKind::Markdown
-            && std::fs::metadata(path)
-                .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 512_000)
-    })
+    collect_files(root, 1_000)
+        .into_iter()
+        .filter(|path| DocumentKind::from_path(path) == DocumentKind::Markdown)
 }
 
-pub(crate) fn collect_workspace_tasks(root: &Path, limit: usize) -> Vec<WorkspaceTask> {
+fn workspace_markdown_source<'a>(
+    path: &Path,
+    identity: &Path,
+    open_buffers: &'a HashMap<PathBuf, String>,
+) -> Option<Cow<'a, str>> {
+    if let Some(source) = open_buffers.get(identity) {
+        return (source.len() <= 512_000).then_some(Cow::Borrowed(source.as_str()));
+    }
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > 512_000 {
+        return None;
+    }
+    let (source, _) = crate::text_file::read_text(path).ok()?;
+    Some(Cow::Owned(source))
+}
+
+pub(crate) fn collect_workspace_tasks(
+    root: &Path,
+    open_buffers: &HashMap<PathBuf, String>,
+    limit: usize,
+) -> Vec<WorkspaceTask> {
     let mut tasks = Vec::new();
     for path in workspace_markdown_files(root) {
         if tasks.len() == limit {
             break;
         }
-        let (Ok(relative_path), Ok((source, _))) =
-            (path.strip_prefix(root), crate::text_file::read_text(&path))
-        else {
+        let (Ok(relative_path), Some(source)) = (
+            path.strip_prefix(root),
+            workspace_markdown_source(&path, &file_identity(&path), open_buffers),
+        ) else {
             continue;
         };
         tasks.extend(
@@ -158,20 +181,26 @@ pub struct SearchMatch {
     pub text: String,
 }
 
-pub(crate) fn find_backlinks(root: &Path, target: &Path, limit: usize) -> Vec<SearchMatch> {
+pub(crate) fn find_backlinks(
+    root: &Path,
+    target: &Path,
+    open_buffers: &HashMap<PathBuf, String>,
+    limit: usize,
+) -> Vec<SearchMatch> {
     let target = file_identity(target);
     let mut matches = Vec::new();
     for path in workspace_markdown_files(root) {
         if matches.len() == limit {
             break;
         }
-        if file_identity(&path) == target {
+        let identity = file_identity(&path);
+        if identity == target {
             continue;
         }
         let Some(directory) = path.parent() else {
             continue;
         };
-        let Ok((source, _)) = crate::text_file::read_text(&path) else {
+        let Some(source) = workspace_markdown_source(&path, &identity, open_buffers) else {
             continue;
         };
         if !source.contains('[') {
@@ -365,6 +394,29 @@ mod replacement_tests {
     use super::{apply_replacements, collect_workspace_tasks};
 
     #[test]
+    fn workspace_inboxes_use_open_buffer_text_and_offsets_instead_of_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("plan.md");
+        let origin = root.path().join("origin.md");
+        std::fs::write(&target, "# Plan").unwrap();
+        std::fs::write(&origin, "- [ ] Stale task\n\n[Stale link](plan.md)").unwrap();
+        let buffer = "New café introduction\n\n- [ ] Live task\n\n[Live link](plan.md)";
+        let open_buffers = [(super::file_identity(&origin), buffer.to_owned())].into();
+
+        let tasks = collect_workspace_tasks(root.path(), &open_buffers, 10);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].task.text, "Live task");
+        assert_eq!(tasks[0].task.line, 3);
+        assert_eq!(&buffer[tasks[0].task.source.clone()], "Live task");
+
+        let backlinks = super::find_backlinks(root.path(), &target, &open_buffers, 10);
+        assert_eq!(backlinks.len(), 1);
+        assert_eq!(backlinks[0].line, 5);
+        assert_eq!(backlinks[0].offset, buffer.find("[Live link]").unwrap());
+        assert_eq!(backlinks[0].text, "[Live link](plan.md)");
+    }
+
+    #[test]
     fn backlinks_resolve_relative_wiki_and_root_links_without_confusing_basenames() {
         let root = tempfile::tempdir().unwrap();
         let notes = root.path().join("notes");
@@ -378,7 +430,8 @@ mod replacement_tests {
         std::fs::write(&origin, source).unwrap();
         std::fs::write(notes.join("ignored.txt"), "[text](../plan.md)").unwrap();
 
-        let matches = super::find_backlinks(root.path(), &target, 10);
+        let open_buffers = Default::default();
+        let matches = super::find_backlinks(root.path(), &target, &open_buffers, 10);
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0].path, origin);
         assert_eq!(matches[0].line, 1);
@@ -387,9 +440,12 @@ mod replacement_tests {
         assert_eq!(matches[1].path, origin);
         assert_eq!(matches[1].line, 3);
         assert_eq!(matches[1].offset, source.find("[[../plan#plan").unwrap());
-        assert_eq!(super::find_backlinks(root.path(), &target, 1).len(), 1);
+        assert_eq!(
+            super::find_backlinks(root.path(), &target, &open_buffers, 1).len(),
+            1
+        );
 
-        let matches = super::find_backlinks(root.path(), &duplicate, 10);
+        let matches = super::find_backlinks(root.path(), &duplicate, &open_buffers, 10);
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0].line, 5);
         assert_eq!(matches[1].line, 7);
@@ -405,7 +461,7 @@ mod replacement_tests {
             "Mentions plan.md without a link",
         )
         .unwrap();
-        assert!(super::find_backlinks(root.path(), &target, 10).is_empty());
+        assert!(super::find_backlinks(root.path(), &target, &Default::default(), 10).is_empty());
     }
 
     #[test]
@@ -417,7 +473,8 @@ mod replacement_tests {
         std::fs::write(notes.join("plan.md"), source).unwrap();
         std::fs::write(notes.join("ignored.txt"), "- [ ] Not a Markdown file").unwrap();
 
-        let tasks = collect_workspace_tasks(root.path(), 10);
+        let open_buffers = Default::default();
+        let tasks = collect_workspace_tasks(root.path(), &open_buffers, 10);
         let expected = [
             ("Check café", 2, "Check *café*"),
             ("Star", 8, "Star"),
@@ -434,13 +491,16 @@ mod replacement_tests {
             assert_eq!(entry.task.line, line);
             assert_eq!(&source[entry.task.source.clone()], original);
         }
-        assert_eq!(collect_workspace_tasks(root.path(), 2).len(), 2);
+        assert_eq!(
+            collect_workspace_tasks(root.path(), &open_buffers, 2).len(),
+            2
+        );
     }
 
     #[test]
     fn workspace_tasks_are_empty_without_markdown_files() {
         let root = tempfile::tempdir().unwrap();
-        assert!(collect_workspace_tasks(root.path(), 10).is_empty());
+        assert!(collect_workspace_tasks(root.path(), &Default::default(), 10).is_empty());
     }
 
     #[test]
