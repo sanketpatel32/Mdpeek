@@ -7,14 +7,140 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Integrate workspace tabs and window controls in the title bar and refresh the slate and blue themes.
+- Show shortcuts, recent files and quick actions on the welcome screen.
+- Pause autosave for the document awaiting a close decision.
+
+## [4.4.0] - 2026-12-20
+
+- Add **Task Inbox** and **Find Backlinks** commands to scan the workspace off the UI thread (including open unsaved Markdown buffers) and jump directly to unchecked tasks or incoming local/wiki/reference links.
+- Click the PDF page counter or press **G** to jump directly to a 1-based page number.
+- Preview saved version snapshots side-by-side against the current buffer before restoring.
+- Confirm before reloading modified files (including PDF annotations), make Reading mode reversible with **Escape** and a visible exit button, keep **Spaces** accessible in the compact header overflow menu, and show a helpful empty state in the outline sidebar.
+
+## [4.3.0] - 2026-12-17
+
+- Open or create Excalidraw drawings and watch a local agent edit them live through MCP or the command line.
+- Choose **New Excalidraw** on the welcome screen or from the **+** tab menu, then **Copy MCP config** to connect an agent to that file. Use Excalidraw for manual drawing.
+- Center unsaved changes prompts for tabs and the app window. The action buttons wrap on narrow windows.
+
+## [4.2.0] - 2026-12-17
+
+- Close any document with the × on its tab. A divider separates Explorer from the document in both themes.
+- Use Ctrl+T to open a tab, Ctrl+F4 to close it, and Ctrl+Page Up or Ctrl+Page Down to switch tabs.
+- Zoom out with Ctrl+Minus or Ctrl+Shift+Minus. Click the zoom percentage in the header or press Ctrl+0 to return to 100%.
+
+## [4.1.0] - 2026-12-17
+
+- PDFs fill the available width, offer a whole-page view and redraw at the display resolution when you zoom or resize.
+- Create plain text and JSON files from the command palette. Jump to paragraphs and nested JSON keys from the sidebar.
+- Validate, format or minify JSON from the header. Invalid input stays intact and the editor jumps to the error.
+- Preserve UTF-8 and BOM-marked UTF-16 text and JSON files, including Windows line endings, when editing or replacing across files.
+- Open text, log, JSON and PDF files with MDpeek from the Windows Open with menu.
+- Updated GPUI Kit to 1.0 and refreshed the PDF, spreadsheet and Windows update libraries.
+
+## [4.0.1] - 2026-12-13
+
+- Markdown now fills the window by default. Switch widths from the view menu or keep a previously saved width.
+- Pin frequently used files to the sidebar and switch between Edit, Split and Preview from the header.
+- Insert Markdown blocks with the slash menu. The sidebar now lists unfinished tasks and jumps to their location in the document.
+- Opening the terminal exits distraction-free mode, and closing the last document restores the workspace controls.
+- Markdown has a single top bar. Formatting lives under Aa, and zoom and width controls share the view menu. The new Windows icon and both themes have been refreshed.
+- Ordinary typing no longer triggers snippet suggestions. Reading and writing focus modes hide document controls. Start from a template or open a folder directly from the welcome screen.
+- Reuse document statistics on redraw and avoid copying Markdown for previews when no wiki links need expansion.
+
+## [3.8.0] - 2026-12-13
+
+### Added
+
+- Session restoration now remembers text cursor and editor scroll positions, Markdown preview scroll positions, and each Markdown document's Edit, Split, or Preview mode.
+- The template picker includes ready-to-use Daily note, Meeting notes, and Project plan starter templates. A custom template with the same name replaces its starter template in the picker.
+
+## [3.7.0] - 2026-12-13
+
+### Added
+
+- Signed update downloads on startup are enabled by default for installer-based Windows builds. Ready updates appear as a notification and title-bar button, with a clear install-and-restart dialog.
+- Settings now shows the running version, and the command palette includes update check and install actions.
+- Focus mode (`Ctrl+Shift+Enter`) hides the header, sidebar, terminal, and status bar while keeping the current edit, split, or preview layout; `Esc` leaves it.
+- Markdown page width setting (Standard, Wide, or Full) applied to both the editor and the preview.
+- Reusable document templates: save the active document as a template and start new documents from one. Templates fill `{{date}}`, `{{time}}`, `{{weekday}}`, `{{title}}`, and `{{date:FORMAT}}` / `{{time:FORMAT}}` placeholders.
+
+## [3.6.0] - 2026-12-13
+
+### Added
+
+- Smart Markdown typing: automatic list, task, ordered-list, and blockquote continuation when pressing Enter, including clean exits from empty items.
+- Optional typewriter scrolling keeps the line being written near the middle of the editor. Toggle it with Alt+Shift+T (Ctrl+Cmd+T on macOS) or in Settings.
+- Local Markdown version history keeps up to 20 restorable snapshots as documents are saved. Restore a version from the command palette; restoration preserves the pre-restore state, is undoable, and does not write the file until saved.
+
+## [3.5.3] - 2026-12-08
+
+### Fixed
+
+- Maximize Mdpeek reliably on startup.
+
+## [3.5.2] - 2026-12-08
+
+### Changed
+
+- Open Markdown documents in Preview mode by default.
+- Open fast workspace content search with Ctrl+F. Searching an opened file without a workspace folder searches that file's folder.
+
+## [3.5.1] - 2026-12-08
+
+### Fixed
+
+- Render ordinary Markdown containing HTML comments or embedded HTML instead of failing as strict MDX. MDX parsing remains enabled for `.mdx` documents.
+- Remove duplicate application branding from the compact workspace header.
+- Start Mdpeek maximized.
+- Track the foreground Unix terminal process when restoring terminal working directories, fixing macOS terminal directory detection.
+
+## [3.5.0] - 2026-12-03
+
+### Added
+
+- Format JSON in the editor with one click. Formatting preserves key order, duplicate keys, and number spellings.
+- Browse CSV/TSV files as tables and switch between worksheets in XLSX workbooks.
+- Check for signed Windows updates in Settings, with an option to download updates automatically on startup and install them when ready.
+
+### Changed
+
+- Combined the workspace controls and document tabs into one compact header.
+- Right-click a tab to close it or switch between Edit, Split, and Preview on Markdown documents.
+- Ctrl+Plus and Ctrl+Minus zoom the active document, including the editor, spreadsheets, and PDFs. Ctrl+0 resets zoom.
+
+## [3.4.1] - 2026-12-02
+
+### Added
+
+- Native PDF viewing with page navigation, zoom, freehand ink, highlights, and notes. Save an annotated copy while preserving the source PDF.
+- Built-in terminal with tabs and splits, plus named Spaces that restore open documents, folders, and terminal layouts.
+
+### Fixed
+
+- Open the Windows app without showing a separate console window.
+- Recognize Ctrl+Shift+Backtick in the Windows terminal shortcut.
+- Protect against stale saves when the same file is open in multiple Spaces.
+
+## [3.3.0] - 2026-12-02
+
+### Changed
+
+- Refreshed the light and dark workspace, including Quick Open, file tabs, the explorer, and the welcome screen.
+- Improved the Edit, Split, and Preview controls and kept the active tab visible as the window narrows.
+
+### Fixed
+
+- Embedded the Mdpeek icon in the Windows executable so Windows can show it on the taskbar and file associations.
+
+### Preview and navigation
+
 - Set Markdown previews in a larger serif face with more line spacing. Increase the editor’s monospace text size and make the outline easier to scan.
 - Make table headers easier to read in both themes and let wide preview tables scroll horizontally.
 - Include underlined Markdown headings in the outline and scroll to headings without leaving Preview.
 - Add a Copy file path button to the document status bar.
 - Make welcome-screen recent files keyboard-accessible and shorten their folder labels within the workspace.
-- Rebuild application chrome around an integrated custom title bar, modern slate/blue surfaces, pill tabs, and compact workspace controls.
-- Redesign the welcome screen with a layered backdrop, branded action cards, a recent-files panel, and visible keyboard shortcuts.
-- Modernize the document toolbar with icon controls, roomier editor/preview typography, and direct tab close buttons.
 
 ### Added
 - Added freehand image annotation with color/size controls and non-destructive annotated PNG export.

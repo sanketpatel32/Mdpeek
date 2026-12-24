@@ -4,16 +4,20 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   rust:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -31,10 +35,19 @@ jobs:
         run: cargo fmt --check
 
       - name: Lint
-        run: cargo clippy -p mdpeek -- -D warnings
+        run: cargo clippy --locked -p mdpeek -- -D warnings
 
       - name: Test
-        run: cargo test -p mdpeek
+        run: cargo test --locked -p mdpeek
 
       - name: Build
-        run: cargo build --release -p mdpeek
+        run: cargo build --locked --release -p mdpeek
+
+      - name: Upload portable Windows build
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: mdpeek-windows-${{ github.sha }}
+          path: target/release/mdpeek.exe
+          if-no-files-found: error
+          retention-days: 7

@@ -3,6 +3,12 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      macos_tag:
+        description: Existing release tag to build the macOS package for
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -12,23 +18,36 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            asset_os: windows-x64
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            asset_os: linux-x64
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            asset_os: macos-x64
+        os: ${{ fromJSON(inputs.macos_tag && '["macos-15-intel"]' || '["windows-latest","ubuntu-22.04","macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
+    env:
+      RELEASE_TAG: ${{ inputs.macos_tag || github.ref_name }}
+      TARGET: >-
+        ${{ matrix.os == 'windows-latest' && 'x86_64-pc-windows-msvc' ||
+            matrix.os == 'ubuntu-22.04' && 'x86_64-unknown-linux-gnu' ||
+            'x86_64-apple-darwin' }}
+      ASSET_OS: >-
+        ${{ matrix.os == 'windows-latest' && 'windows-x64' ||
+            matrix.os == 'ubuntu-22.04' && 'linux-x64' ||
+            'macos-x64' }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && ! "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "Choose an existing release tag such as v3.4.1" >&2
+            exit 1
+          fi
+          echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          target: ${{ matrix.target }}
+          target: ${{ env.TARGET }}
 
       - uses: Swatinem/rust-cache@v2
 
@@ -39,12 +58,7 @@ jobs:
           sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libxkbcommon-dev libfontconfig-dev
 
       - name: Build mdpeek
-        run: cargo build --release -p mdpeek --target ${{ matrix.target }}
-
-      - name: Resolve version
-        id: ver
-        shell: bash
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        run: cargo build --locked --release -p mdpeek --target ${{ env.TARGET }}
 
       - name: Install NSIS
         if: runner.os == 'Windows'
@@ -53,12 +67,14 @@ jobs:
 
       - name: Download NSIS updater plugin
         if: runner.os == 'Windows'
-        shell: bash
+        shell: pwsh
         run: |
-          mkdir -p packaging/windows/plugins
-          curl -L -o packaging/windows/plugins/nsis_tauri_utils.dll \
-            https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.5.3/nsis_tauri_utils.dll
-          echo "5ba143b5db4a87d32d6e7802e033330aae56cbceabe0d1e3ba41948385ad4709  packaging/windows/plugins/nsis_tauri_utils.dll" | sha256sum -c -
+          $archive = Join-Path $env:RUNNER_TEMP 'nsis_tauri_utils.zip'
+          Invoke-WebRequest 'https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.6.1/nsis_tauri_utils.zip' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '83aede92017ac290a7f2bd606b01950cab2c0e88093d5f2dc9d2ae83bd94db96') {
+            throw 'NSIS plugin checksum mismatch'
+          }
+          Expand-Archive $archive -DestinationPath "$env:RUNNER_TEMP/nsis_tauri_utils"
 
       - name: Package Windows binary and installer
         if: runner.os == 'Windows'
@@ -67,11 +83,11 @@ jobs:
           $version = "${{ steps.ver.outputs.version }}"
           New-Item -ItemType Directory -Force artifacts | Out-Null
           New-Item -ItemType Directory -Force nsis-build/plugins | Out-Null
-          Compress-Archive "target/${{ matrix.target }}/release/mdpeek.exe" "artifacts/mdpeek-$version-${{ matrix.asset_os }}.zip"
-          Copy-Item "target/${{ matrix.target }}/release/mdpeek.exe" "nsis-build/mdpeek.exe"
+          Compress-Archive "target/${{ env.TARGET }}/release/mdpeek.exe" "artifacts/mdpeek-$version-${{ env.ASSET_OS }}.zip"
+          Copy-Item "target/${{ env.TARGET }}/release/mdpeek.exe" "nsis-build/mdpeek.exe"
           Copy-Item "packaging/windows/icon.ico" "nsis-build/icon.ico"
           Copy-Item "packaging/windows/mdpeek.nsi" "nsis-build/mdpeek.nsi"
-          Copy-Item "packaging/windows/plugins/nsis_tauri_utils.dll" "nsis-build/plugins/nsis_tauri_utils.dll"
+          Copy-Item "$env:RUNNER_TEMP/nsis_tauri_utils/Plugins/x86-unicode/nsis_tauri_utils.dll" "nsis-build/plugins/nsis_tauri_utils.dll"
           Push-Location nsis-build
           $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
           if (-not $makensis) { $makensis = "C:\Program Files (x86)\NSIS\makensis.exe" }
@@ -104,7 +120,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           VERSION='${{ steps.ver.outputs.version }}'
-          npx --yes @tauri-apps/cli@2.12.6 signer sign --app-version "$VERSION" "artifacts/mdpeek-$VERSION-setup.exe"
+          npx --yes @tauri-apps/cli@2.13.1 signer sign --app-version "$VERSION" "artifacts/mdpeek-$VERSION-setup.exe"
 
       - name: Build Windows updater manifest
         if: runner.os == 'Windows'
@@ -123,26 +139,73 @@ jobs:
         shell: bash
         run: |
           mkdir -p artifacts
-          tar -C "target/${{ matrix.target }}/release" -czf "artifacts/mdpeek-${{ steps.ver.outputs.version }}-${{ matrix.asset_os }}.tar.gz" mdpeek
+          tar -C "target/${{ env.TARGET }}/release" -czf "artifacts/mdpeek-${{ steps.ver.outputs.version }}-${{ env.ASSET_OS }}.tar.gz" mdpeek
+
+      - name: Upload packages
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: mdpeek-${{ env.ASSET_OS }}
+          path: artifacts/*
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Upload macOS package to the existing release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: gh release upload "$RELEASE_TAG" artifacts/*
+
+  publish:
+    if: github.event_name == 'push'
+    needs: package
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: mdpeek-*
+          path: artifacts
+          merge-multiple: true
 
       - name: Extract release notes
         shell: bash
         run: |
-          VERSION='${{ steps.ver.outputs.version }}'
+          VERSION="${RELEASE_TAG#v}"
           awk -v tag="$VERSION" 'index($0, "## [" tag "]") == 1 { f = 1; next } f && /^## \[/ { exit } f' \
             CHANGELOG.md > release-notes.md
           if [ ! -s release-notes.md ]; then
             echo "mdpeek v$VERSION. See CHANGELOG.md for details." > release-notes.md
           fi
 
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish complete release
         shell: bash
         run: |
-          VERSION='${{ steps.ver.outputs.version }}'
-          gh release view "v$VERSION" >/dev/null 2>&1 || \
-            gh release create "v$VERSION" artifacts/* \
-              --title "mdpeek v$VERSION" \
-              --notes-file release-notes.md
-          gh release upload "v$VERSION" artifacts/* --clobber
+          VERSION="${RELEASE_TAG#v}"
+          installer="mdpeek-$VERSION-setup.exe"
+          packages=("$installer" "mdpeek-$VERSION-windows-x64.zip"
+            "mdpeek-$VERSION-linux-x64.tar.gz" "mdpeek-$VERSION-macos-x64.tar.gz")
+          for asset in "${packages[@]}" latest.json; do
+            test -s "artifacts/$asset"
+          done
+          if draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ "$draft" == false ]]; then
+              assets=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
+              for asset in "${packages[@]}" latest.json; do
+                grep -Fx "$asset" <<< "$assets"
+              done
+              exit 0
+            fi
+          else
+            gh release create "$RELEASE_TAG" --draft --verify-tag \
+              --title "mdpeek $RELEASE_TAG" --notes-file release-notes.md
+          fi
+          for asset in "${packages[@]}"; do
+            gh release upload "$RELEASE_TAG" "artifacts/$asset" --clobber
+          done
+          gh release upload "$RELEASE_TAG" artifacts/latest.json --clobber
+          gh release edit "$RELEASE_TAG" --draft=false --latest

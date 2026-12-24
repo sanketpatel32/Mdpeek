@@ -1,0 +1,293 @@
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+mod platform {
+    use std::{
+        ffi::OsString,
+        fs::{File, OpenOptions},
+        io::Read as _,
+        os::windows::{
+            ffi::{OsStrExt as _, OsStringExt as _},
+            fs::OpenOptionsExt as _,
+        },
+        path::PathBuf,
+        ptr::{null, null_mut},
+        sync::OnceLock,
+        time::Duration,
+    };
+
+    use anyhow::{Context as _, Result, ensure};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use minisign_verify::{PublicKey, Signature};
+    use semver::Version;
+    use serde::Deserialize;
+    use tempfile::TempDir;
+    use windows_sys::{
+        Win32::{
+            Storage::FileSystem::FILE_SHARE_READ,
+            System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW},
+            UI::{
+                Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
+                WindowsAndMessaging::SW_SHOWNORMAL,
+            },
+        },
+        w,
+    };
+
+    const RELEASES: &str = "https://github.com/sanketpatel32/Mdpeek/releases";
+    const MAX_INSTALLER_BYTES: u64 = 64 * 1024 * 1024;
+    // Public key used by the v2 updater and still used by the release signer.
+    const RELEASE_KEY: &str = "RWQRHtCc4VtWTanqx+gy+fbKMMkiA8CLRmq6ECotUbMneOozGgwPyWPs";
+
+    #[derive(Deserialize)]
+    struct Manifest {
+        version: String,
+        platforms: Platforms,
+    }
+
+    #[derive(Deserialize)]
+    struct Platforms {
+        #[serde(rename = "windows-x86_64")]
+        windows: Installer,
+    }
+
+    #[derive(Deserialize)]
+    struct Installer {
+        url: String,
+        signature: String,
+    }
+
+    pub struct PreparedUpdate {
+        pub version: String,
+        installer: PathBuf,
+        // Deny writes and deletion until Windows has opened the verified image.
+        _locked: File,
+        directory: TempDir,
+    }
+
+    impl PreparedUpdate {
+        pub fn launch(&mut self) -> Result<()> {
+            let path = self
+                .installer
+                .as_os_str()
+                .encode_wide()
+                .chain([0])
+                .collect::<Vec<_>>();
+            let directory = self
+                .directory
+                .path()
+                .as_os_str()
+                .encode_wide()
+                .chain([0])
+                .collect::<Vec<_>>();
+            let mut execute = SHELLEXECUTEINFOW {
+                cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+                fMask: SEE_MASK_NOASYNC,
+                lpVerb: w!("runas"),
+                lpFile: path.as_ptr(),
+                lpParameters: w!("/P /UPDATE /R"),
+                lpDirectory: directory.as_ptr(),
+                nShow: SW_SHOWNORMAL,
+                ..Default::default()
+            };
+            // GPUI initializes OLE on the UI thread. All string buffers outlive this call.
+            if unsafe { ShellExecuteExW(&mut execute) } == 0 {
+                return Err(std::io::Error::last_os_error())
+                    .context("could not launch the installer");
+            }
+            // NSIS reads its image after launch. Leave successful launches in the OS temp folder.
+            self.directory.disable_cleanup(true);
+            Ok(())
+        }
+    }
+
+    fn registered_install() -> Option<PathBuf> {
+        let mut path = [0u16; 32_768];
+        let mut size = std::mem::size_of_val(&path) as u32;
+        // Read the default string in the NSIS machine-wide install key.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                w!(r"Software\mdpeek\mdpeek"),
+                null(),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                path.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        let end = path.iter().position(|&unit| unit == 0)?;
+        if status != 0 || end == 0 {
+            return None;
+        }
+        let path = PathBuf::from(OsString::from_wide(&path[..end]));
+        path.is_absolute().then_some(path)
+    }
+
+    pub fn supported() -> bool {
+        static SUPPORTED: OnceLock<bool> = OnceLock::new();
+        *SUPPORTED.get_or_init(|| {
+            registered_install().is_some_and(|location| {
+                location.join("uninstall.exe").is_file()
+                    && std::env::current_exe().is_ok_and(|current| {
+                        same_file::is_same_file(current, location.join("mdpeek.exe"))
+                            .unwrap_or(false)
+                    })
+            })
+        })
+    }
+
+    fn fetch(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>> {
+        let bytes = agent
+            .get(url)
+            .call()?
+            .body_mut()
+            .with_config()
+            .limit(limit)
+            .read_to_vec()?;
+        Ok(bytes)
+    }
+
+    fn release_filename(version: &Version, url: &str) -> Result<String> {
+        let filename = format!("mdpeek-{version}-setup.exe");
+        ensure!(
+            url == format!("{RELEASES}/download/v{version}/{filename}"),
+            "unexpected installer URL"
+        );
+        Ok(filename)
+    }
+
+    fn matches_signed_release(comment: &str, version: &Version, filename: &str) -> bool {
+        let version = format!("version:{version}");
+        let filename = format!("file:{filename}");
+        let mut fields = comment.split('\t');
+        fields
+            .next()
+            .is_some_and(|field| field.starts_with("timestamp:"))
+            && fields.next() == Some(filename.as_str())
+            && fields.next() == Some(version.as_str())
+            && fields.next().is_none()
+    }
+
+    pub fn prepare() -> Result<Option<PreparedUpdate>> {
+        ensure!(supported(), "updates require the Windows installer");
+        let agent = ureq::Agent::config_builder()
+            .https_only(true)
+            .max_redirects(5)
+            .timeout_global(Some(Duration::from_secs(90)))
+            .build()
+            .new_agent();
+        let manifest = fetch(
+            &agent,
+            &format!("{RELEASES}/latest/download/latest.json"),
+            64 * 1024,
+        )
+        .context("could not download the update manifest")?;
+        let manifest: Manifest =
+            serde_json::from_slice(&manifest).context("invalid update manifest")?;
+        let version = Version::parse(&manifest.version).context("invalid update version")?;
+        let current = Version::parse(env!("CARGO_PKG_VERSION"))?;
+        if version <= current || !version.pre.is_empty() || !version.build.is_empty() {
+            return Ok(None);
+        }
+
+        let release = manifest.platforms.windows;
+        let filename = release_filename(&version, &release.url)?;
+        let public_key = PublicKey::from_base64(RELEASE_KEY)?;
+        let signature =
+            Signature::decode(&String::from_utf8(STANDARD.decode(release.signature)?)?)?;
+        ensure!(
+            matches_signed_release(signature.trusted_comment(), &version, &filename),
+            "installer signature has the wrong release version"
+        );
+        let mut bytes = fetch(&agent, &release.url, MAX_INSTALLER_BYTES)
+            .context("could not download the installer")?;
+        public_key
+            .verify(&bytes, &signature, false)
+            .context("installer signature verification failed")?;
+
+        let local_app_data =
+            std::env::var_os("LOCALAPPDATA").context("local user data directory is unavailable")?;
+        let temp = PathBuf::from(local_app_data).join("Temp");
+        let directory = tempfile::Builder::new()
+            .prefix("mdpeek-update-")
+            .tempdir_in(temp)?;
+        let installer = directory.path().join(filename);
+        // Create a new file and pin it with a read lock through elevation. Check the on-disk bytes
+        // through that handle so even the transition from writing to pinning cannot swap the image.
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&installer)?;
+        std::io::Write::write_all(&mut output, &bytes)?;
+        drop(output);
+        let mut locked = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&installer)?;
+        bytes.clear();
+        (&mut locked)
+            .take(MAX_INSTALLER_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 <= MAX_INSTALLER_BYTES,
+            "staged installer is too large"
+        );
+        public_key
+            .verify(&bytes, &signature, false)
+            .context("staged installer signature verification failed")?;
+
+        Ok(Some(PreparedUpdate {
+            version: version.to_string(),
+            installer,
+            _locked: locked,
+            directory,
+        }))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn installer_url_and_signed_fields_bind_the_release() {
+            let version = Version::new(3, 4, 1);
+            let url = format!("{RELEASES}/download/v3.4.1/mdpeek-3.4.1-setup.exe");
+            let filename = release_filename(&version, &url).unwrap();
+            assert!(
+                release_filename(&version, &url.replace("github.com", "mirror.example")).is_err()
+            );
+            assert!(matches_signed_release(
+                "timestamp:1796224807\tfile:mdpeek-3.4.1-setup.exe\tversion:3.4.1",
+                &version,
+                &filename
+            ));
+            assert!(!matches_signed_release(
+                "timestamp:1796224807\tfile:mdpeek-3.4.1-setup.exe\tversion:3.4.0",
+                &version,
+                &filename
+            ));
+        }
+    }
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+mod platform {
+    pub struct PreparedUpdate {
+        pub version: String,
+    }
+
+    impl PreparedUpdate {
+        pub fn launch(&mut self) -> anyhow::Result<()> {
+            anyhow::bail!("updates require the Windows installer")
+        }
+    }
+
+    pub fn prepare() -> anyhow::Result<Option<PreparedUpdate>> {
+        Ok(None)
+    }
+
+    pub fn supported() -> bool {
+        false
+    }
+}
+
+pub use platform::{PreparedUpdate, prepare, supported};

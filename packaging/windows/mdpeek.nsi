@@ -66,6 +66,13 @@ SetCompressor /SOLID lzma
   DeleteRegValue HKCR ".txt\OpenWithProgIDs" "mdpeek.txt"
   DeleteRegKey HKCR "mdpeek.md"
   DeleteRegKey HKCR "mdpeek.txt"
+  DeleteRegValue HKCR ".log\OpenWithProgIDs" "mdpeek.txt"
+  DeleteRegValue HKCR ".json\OpenWithProgIDs" "mdpeek.json"
+  DeleteRegValue HKCR ".pdf\OpenWithProgIDs" "mdpeek.pdf"
+  DeleteRegValue HKCR ".excalidraw\OpenWithProgIDs" "mdpeek.excalidraw"
+  DeleteRegKey HKCR "mdpeek.excalidraw"
+  DeleteRegKey HKCR "mdpeek.json"
+  DeleteRegKey HKCR "mdpeek.pdf"
 !macroend
 
 !macro MPEEK_REMOVE_LEGACY_ASSOCIATIONS
@@ -162,12 +169,20 @@ Function EnsureMdpeekWritable
     Return
   ${EndIf}
 
+  StrCpy $1 60
   mdpeek_check_lock:
     ClearErrors
     FileOpen $0 "$INSTDIR\${MAINBINARYNAME}" a
     ${If} ${Errors}
+      ${If} $UpdateMode = 1
+      ${AndIf} $1 > 0
+        IntOp $1 $1 - 1
+        Sleep 250
+        Goto mdpeek_check_lock
+      ${EndIf}
       ${If} $PassiveMode = 1
       ${OrIf} $SilentMode = 1
+        SetErrorLevel 1
         Abort
       ${EndIf}
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "mdpeek is currently running. Close it, then choose Retry." IDRETRY mdpeek_check_lock
@@ -239,6 +254,10 @@ Section "Install"
   !insertmacro MPEEK_OPENWITH "markdown" "mdpeek.md" "Markdown document"
   !insertmacro MPEEK_OPENWITH "mdx" "mdpeek.md" "Markdown document"
   !insertmacro MPEEK_OPENWITH "txt" "mdpeek.txt" "Plain text document"
+  !insertmacro MPEEK_OPENWITH "log" "mdpeek.txt" "Plain text document"
+  !insertmacro MPEEK_OPENWITH "json" "mdpeek.json" "JSON document"
+  !insertmacro MPEEK_OPENWITH "pdf" "mdpeek.pdf" "PDF document"
+  !insertmacro MPEEK_OPENWITH "excalidraw" "mdpeek.excalidraw" "Excalidraw drawing"
   !insertmacro MPEEK_REMOVE_LEGACY_ASSOCIATIONS
   !insertmacro MPEEK_CONTEXT_MENUS
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'

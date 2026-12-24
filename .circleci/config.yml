@@ -1,0 +1,62 @@
+version: 2.1
+
+# GitHub Actions already covers pushes, PRs and signed releases.
+# Run this workflow from CircleCI's Trigger Pipeline button or the API.
+workflows:
+  portable-windows:
+    when:
+      equal: [api, << pipeline.trigger.type >>]
+    jobs:
+      - windows-build
+
+jobs:
+  windows-build:
+    resource_class: windows.medium
+    machine:
+      image: windows-server-2022-gui:current
+      shell: powershell.exe -ExecutionPolicy Bypass
+    environment:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - checkout
+      - run:
+          name: Install stable Rust with MSVC
+          command: |
+            $ErrorActionPreference = 'Stop'
+            $url = 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe'
+            $setup = Join-Path $env:TEMP 'rustup-init.exe'
+            Invoke-WebRequest -UseBasicParsing $url -OutFile $setup
+            $digest = (Invoke-RestMethod "$url.sha256").Split(' ')[0].Trim()
+            if ((Get-FileHash $setup).Hash -ne $digest) { throw 'Rustup checksum mismatch' }
+            & $setup -y --profile minimal --default-toolchain stable --component rustfmt,clippy
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - restore_cache:
+          keys:
+            - mdpeek-win-cargo-v1-{{ checksum "Cargo.lock" }}
+      - run:
+          name: Check formatting, lint and test
+          command: |
+            $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+            cargo fmt --check
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            cargo clippy --locked -p mdpeek -- -D warnings
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            cargo test --locked -p mdpeek
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - save_cache:
+          key: mdpeek-win-cargo-v1-{{ checksum "Cargo.lock" }}
+          paths:
+            - ~/.cargo/registry/cache
+            - ~/.cargo/registry/index
+      - run:
+          name: Build portable MDpeek
+          no_output_timeout: 30m
+          command: |
+            $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+            cargo build --locked --release -p mdpeek
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - store_artifacts:
+          path: target/release/mdpeek.exe
+          destination: mdpeek.exe
