@@ -11,7 +11,7 @@ use std::{
 use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Selectable as _,
-    Sizable as _, StyledExt as _, Theme, ThemeMode, WindowExt as _,
+    Sizable as _, StyledExt as _, Theme, ThemeMode, TitleBar, WindowExt as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     command::{Command, CommandGroup, CommandItem, CommandState},
@@ -150,6 +150,7 @@ pub struct Mdpeek {
     update_checking: bool,
     ready_update: Option<crate::updater::PreparedUpdate>,
     quitting: bool,
+    pending_discard: std::rc::Weak<Entity<DocumentView>>,
     focus_handle: FocusHandle,
 }
 
@@ -326,27 +327,123 @@ static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
     ))
 });
 
+#[derive(Clone, Copy)]
+enum WelcomeAction {
+    OpenFile,
+    NewNote,
+    OpenFolder,
+    QuickOpen,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn welcome_action_button(
+    id: &'static str,
+    icon: IconName,
+    title: &'static str,
+    subtitle: &'static str,
+    shortcut: &'static str,
+    primary: bool,
+    action: WelcomeAction,
+    cx: &mut Context<Mdpeek>,
+) -> Button {
+    let muted = cx.theme().muted_foreground;
+    let secondary = if primary {
+        cx.theme().primary_foreground.opacity(0.78)
+    } else {
+        muted
+    };
+    let chip_border = if primary {
+        cx.theme().primary_foreground.opacity(0.24)
+    } else {
+        cx.theme().border
+    };
+    let chip_background = if primary {
+        cx.theme().primary_foreground.opacity(0.1)
+    } else {
+        cx.theme().muted
+    };
+    let button = Button::new(id)
+        .large()
+        .w(px(280.))
+        .max_w_full()
+        .h(px(76.))
+        .accessibility_label(format!("{title}, {shortcut}"))
+        .on_click(cx.listener(move |this, _, window, cx| match action {
+            WelcomeAction::OpenFile => this.open_file_action(window, cx),
+            WelcomeAction::NewNote => this.new_tab(window, cx),
+            WelcomeAction::QuickOpen => this.open_quick_open(window, cx),
+            WelcomeAction::OpenFolder => this.open_folder_action(window, cx),
+        }))
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_3()
+                .child(Icon::new(icon).flex_none())
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .flex_1()
+                        .text_left()
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(secondary)
+                                .line_height(relative(1.2))
+                                .truncate()
+                                .child(subtitle),
+                        ),
+                )
+                .child(
+                    div()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(chip_border)
+                        .bg(chip_background)
+                        .text_xs()
+                        .text_color(secondary)
+                        .flex_none()
+                        .child(shortcut),
+                ),
+        );
+    if primary {
+        button.primary()
+    } else {
+        button.outline()
+    }
+}
+
 fn apply_theme(mode: ThemeMode, cx: &mut App) {
     Theme::change(mode, None, cx);
     Theme::update(cx, |theme| {
         let dark = theme.is_dark();
         let color = |light, night| Hsla::from(rgb(if dark { night } else { light }));
 
-        theme.background = color(0xffffff, 0x1c1d20);
+        theme.background = color(0xffffff, 0x0f172a);
         theme.foreground = color(0x20232e, 0xebeef6);
-        theme.title_bar = color(0xf7f8fa, 0x232428);
-        theme.sidebar = color(0xf7f8fa, 0x17181b);
+        theme.title_bar = color(0xf4f7fb, 0x172033);
+        theme.sidebar = color(0xf4f7fb, 0x111a2c);
         theme.sidebar_border = color(0xc8cdd7, 0x484b55);
         theme.sidebar_foreground = theme.foreground;
         theme.popover = theme.title_bar;
         theme.popover_foreground = theme.foreground;
-        theme.border = color(0xe9eaee, 0x303136);
-        theme.muted = color(0xeceff6, 0x292b34);
+        theme.border = color(0xe9eaee, 0x303e55);
+        theme.muted = color(0xeceff6, 0x233249);
         theme.muted_foreground = color(0x586178, 0xa8afc2);
         theme.accent = theme.muted;
         theme.accent_foreground = theme.foreground;
 
-        theme.primary = color(0x304fc5, 0xa5baff);
+        theme.primary = color(0x155ebb, 0xa5baff);
         theme.primary_foreground = color(0xffffff, 0x142036);
         theme.primary_hover = color(0x263fae, 0xb0d1ff);
         theme.primary_active = color(0x213687, 0x85b2f1);
@@ -454,6 +551,7 @@ impl Mdpeek {
             update_checking: false,
             ready_update: None,
             quitting: false,
+            pending_discard: Default::default(),
             focus_handle: cx.focus_handle(),
         };
         let mode = if session.dark_mode {
@@ -1076,11 +1174,14 @@ impl Mdpeek {
             format!("Save changes to {title} before closing?")
         };
         let owner = cx.weak_entity();
+        // The dialog owns the guard, including when dismissed with Escape.
+        let document = Rc::new(document);
+        self.pending_discard = Rc::downgrade(&document);
         window.open_dialog(cx, move |dialog, _, _| {
             let save_owner = owner.clone();
             let discard_owner = owner.clone();
-            let save_document = document.clone();
-            let discard_document = document.clone();
+            let save_document = (*document).clone();
+            let discard_document = (*document).clone();
             let message = message.clone();
             dialog
                 .title("Unsaved changes")
@@ -1635,7 +1736,11 @@ impl Mdpeek {
         if !self.settings.autosave {
             return;
         }
+        let pending = self.pending_discard.upgrade();
         for document in self.space.documents.clone() {
+            if pending.as_deref() == Some(&document) {
+                continue;
+            }
             let Some(path) = document.read_with(cx, |document, _| {
                 (document.is_dirty()
                     && document.kind.is_text_editable()
@@ -4255,15 +4360,15 @@ impl Mdpeek {
             .as_ref()
             .map(|update| update.version.clone());
         h_flex()
-            .w_full()
-            .h_11()
-            .flex_none()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .gap_1()
             .px_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
             .text_color(cx.theme().muted_foreground)
+            .when(width >= px(660.), |bar| {
+                bar.child(img(LOGO.clone()).size(px(26.)).flex_none().mr_2())
+            })
             .child(
                 Button::new("workspace-explorer")
                     .ghost()
@@ -4288,6 +4393,19 @@ impl Mdpeek {
                         slot.child(self.render_tab_bar(width, cx))
                     }),
             )
+            .when(width >= px(740.), |bar| {
+                bar.child(
+                    Button::new("title-quick-open")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Search)
+                        .accessibility_label("Quick open")
+                        .tooltip("Quick open (Ctrl+P)")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_quick_open(window, cx)),
+                        ),
+                )
+            })
             .when_some(update_version, |bar, version| {
                 bar.child(
                     Button::new("workspace-update")
@@ -4867,54 +4985,93 @@ impl Mdpeek {
             .id("welcome")
             .size_full()
             .overflow_y_scrollbar()
-            .px(if width < px(560.) { px(16.) } else { px(32.) })
-            .py(if width < px(560.) { px(36.) } else { px(92.) })
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(cx.theme().title_bar, 0.),
+                linear_color_stop(cx.theme().background, 1.),
+            ))
+            .px(if width < px(660.) { px(16.) } else { px(32.) })
+            .py(if width < px(660.) { px(32.) } else { px(64.) })
             .child(
                 v_flex()
                     .mx_auto()
                     .w_full()
-                    .max_w(px(680.))
-                    .gap_6()
+                    .max_w(px(576.))
+                    .gap_5()
                     .child(
                         h_flex()
                             .gap_3()
-                            .child(img(LOGO.clone()).size(px(42.)).flex_none())
+                            .items_center()
+                            .child(img(LOGO.clone()).size(px(44.)).flex_none())
                             .child(
                                 div()
-                                    .text_size(if width < px(560.) { px(24.) } else { px(32.) })
-                                    .line_height(relative(1.2))
+                                    .text_size(px(32.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("MDpeek"),
+                            )
+                            .child(
+                                div()
+                                    .rounded_full()
+                                    .bg(icon_bg)
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(env!("CARGO_PKG_VERSION")),
                             ),
                     )
                     .child(
                         h_flex()
-                            .gap_2()
+                            .gap_3()
                             .flex_wrap()
-                            .child(
-                                Button::new("welcome-open")
-                                    .primary()
-                                    .h_9()
-                                    .icon(IconName::FolderOpen)
-                                    .label("Open file")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_file_action(window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("welcome-new")
-                                    .outline()
-                                    .h_9()
-                                    .icon(IconName::Plus)
-                                    .label("New note")
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.new_tab(window, cx)),
-                                    ),
-                            )
+                            .child(welcome_action_button(
+                                "welcome-open",
+                                IconName::FolderOpen,
+                                "Open file",
+                                "Browse files",
+                                "Ctrl+O",
+                                true,
+                                WelcomeAction::OpenFile,
+                                cx,
+                            ))
+                            .child(welcome_action_button(
+                                "welcome-new",
+                                IconName::Plus,
+                                "New note",
+                                "Start writing",
+                                "Ctrl+N",
+                                false,
+                                WelcomeAction::NewNote,
+                                cx,
+                            ))
+                            .child(welcome_action_button(
+                                "welcome-folder",
+                                IconName::Folder,
+                                "Open folder",
+                                "Explore a space",
+                                "Ctrl+Shift+E",
+                                false,
+                                WelcomeAction::OpenFolder,
+                                cx,
+                            ))
+                            .child(welcome_action_button(
+                                "welcome-quick",
+                                IconName::Search,
+                                "Quick open",
+                                "Find a file",
+                                "Ctrl+P",
+                                false,
+                                WelcomeAction::QuickOpen,
+                                cx,
+                            )),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
                             .child(
                                 Button::new("welcome-drawing")
-                                    .outline()
-                                    .h_9()
+                                    .ghost()
                                     .icon(gpui_kit::assets::IconName::Shapes)
                                     .label("New Excalidraw")
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -4922,19 +5079,8 @@ impl Mdpeek {
                                     })),
                             )
                             .child(
-                                Button::new("welcome-folder")
-                                    .outline()
-                                    .h_9()
-                                    .icon(IconName::Folder)
-                                    .label("Open folder")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_folder_action(window, cx)
-                                    })),
-                            )
-                            .child(
                                 Button::new("welcome-template")
                                     .ghost()
-                                    .h_9()
                                     .label("From template")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_template_picker(window, cx)
@@ -4944,9 +5090,10 @@ impl Mdpeek {
                     .child(
                         v_flex()
                             .w_full()
-                            .mt_2()
-                            .pt_4()
-                            .border_t_1()
+                            .p_4()
+                            .rounded(cx.theme().radius_lg)
+                            .bg(cx.theme().background)
+                            .border_1()
                             .border_color(cx.theme().border)
                             .gap_1()
                             .child(
@@ -5457,7 +5604,29 @@ impl Render for Mdpeek {
                 this.quit_requested(window, cx);
             }))
             .child(gpui_kit::base::TextSelectionLayer)
-            .when(!bare, |this| this.child(self.render_header(width, cx)))
+            .child(
+                TitleBar::new()
+                    .h(if bare { px(34.) } else { px(48.) })
+                    .flex_none()
+                    .on_close_window(
+                        cx.listener(|this, _, window, cx| this.quit_requested(window, cx)),
+                    )
+                    .child(if bare {
+                        div()
+                            .flex_1()
+                            .text_center()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(if self.focus_mode {
+                                "Writing Focus"
+                            } else {
+                                "Reading Mode"
+                            })
+                            .into_any_element()
+                    } else {
+                        self.render_header(width - px(164.), cx).into_any_element()
+                    }),
+            )
             .child(
                 h_flex()
                     .flex_1()

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Integrate workspace tabs and window controls in the title bar and refresh the slate and blue themes.
+- Show shortcuts, recent files and quick actions on the welcome screen.
+- Pause autosave for the document awaiting a close decision.
+
 ## [4.4.0] - 2026-12-20
 
 - Add **Task Inbox** and **Find Backlinks** commands to scan the workspace off the UI thread (including open unsaved Markdown buffers) and jump directly to unchecked tasks or incoming local/wiki/reference links.
