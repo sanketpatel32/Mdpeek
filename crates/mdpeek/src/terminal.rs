@@ -1018,7 +1018,8 @@ mod tests {
             repaint,
             sender: Mutex::new(None),
             dimensions: Mutex::new(size.0),
-            cwd: Mutex::new(cwd.clone()),
+            // Only a prompt emitted by the shell should signal readiness.
+            cwd: Mutex::new(PathBuf::new()),
             exited: AtomicBool::new(false),
         }));
         let term = Arc::new(FairMutex::new(Term::new(
@@ -1039,10 +1040,6 @@ mod tests {
                 .send(Msg::Input(text.into()))
                 .unwrap();
         };
-        #[cfg(windows)]
-        send(b"Set-Location -LiteralPath src; Write-Output ('mdpeek_' + 'pty_ok')\r");
-        #[cfg(unix)]
-        send(b"cd src && printf 'mdpeek_%s\\n' pty_ok\r");
         let screen = || {
             let term = term.lock();
             term.bounds_to_string(
@@ -1050,6 +1047,23 @@ mod tests {
                 CellPoint::new(Line(23), Column(99)),
             )
         };
+        #[cfg(windows)]
+        {
+            // ConPTY can discard input sent while PowerShell is initializing.
+            // Wait for our first prompt's working-directory report before typing.
+            let startup = Instant::now() + Duration::from_secs(60);
+            while events.0.cwd.lock().unwrap().as_os_str().is_empty() {
+                assert!(
+                    !events.0.exited.load(Ordering::Relaxed) && Instant::now() < startup,
+                    "PowerShell never reported its initial working directory:\n{}",
+                    screen()
+                );
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            send(b"Set-Location -LiteralPath src; Write-Output ('mdpeek_' + 'pty_ok')\r");
+        }
+        #[cfg(unix)]
+        send(b"cd src && printf 'mdpeek_%s\\n' pty_ok\r");
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             #[cfg(windows)]
@@ -1067,6 +1081,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
         }
         send(b"exit\r");
+        let deadline = Instant::now() + Duration::from_secs(20);
         while !events.0.exited.load(Ordering::Relaxed) {
             assert!(Instant::now() < deadline, "shell did not exit");
             std::thread::sleep(Duration::from_millis(25));

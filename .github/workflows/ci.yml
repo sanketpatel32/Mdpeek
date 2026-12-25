@@ -3,11 +3,19 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '.hallmark/**'
+      - '*.md'
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   rust:
@@ -39,6 +47,15 @@ jobs:
 
       - name: Test
         run: cargo test --locked -p mdpeek
+
+      - name: Check repeated PowerShell startup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($attempt in 1..2) {
+            cargo test --locked -p mdpeek terminal::tests::native_shell_runs_commands_and_reports_its_working_directory -- --exact
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Build
         run: cargo build --locked --release -p mdpeek
