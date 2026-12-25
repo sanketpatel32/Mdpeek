@@ -1,13 +1,16 @@
+mod shell;
+
 use std::{
+    cell::RefCell,
     ops::Range,
     path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
 };
 
-mod shell;
 use ghostty_vt::{
     Event as VtEvent, RenderState, Terminal, TerminalOptions,
     render::{CellIterator, CursorVisualStyle, RowIterator},
@@ -22,7 +25,6 @@ use gpui_kit::{
     *,
 };
 use shell::ShellSession;
-use std::{cell::RefCell, sync::mpsc};
 
 const FONT_SIZE: Pixels = px(13.);
 const LINE_HEIGHT: Pixels = px(18.);
@@ -488,19 +490,21 @@ impl Render for TerminalPane {
                     },
                     move |bounds, (), window, cx| {
                         let Some(pane) = weak.upgrade() else { return };
-                        let view = pane.read(cx);
-                        let focus = view.focus.clone();
-                        if let Some(terminal) = &view.terminal {
-                            let _ = paint_grid(
-                                terminal,
-                                bounds,
-                                cell_width,
-                                &text_font,
-                                focus.is_focused(window),
-                                window,
-                                cx,
-                            );
-                        }
+                        let focus = pane.update(cx, |view, cx| {
+                            let focus = view.focus.clone();
+                            if let Some(terminal) = &view.terminal {
+                                let _ = paint_grid(
+                                    terminal,
+                                    bounds,
+                                    cell_width,
+                                    &text_font,
+                                    focus.is_focused(window),
+                                    window,
+                                    cx,
+                                );
+                            }
+                            focus
+                        });
                         window.handle_input(&focus, ElementInputHandler::new(bounds, pane), cx);
                     },
                 )
@@ -723,7 +727,6 @@ fn paint_grid(
     };
     let mut text = String::new();
     let mut run_position = None;
-    let mut run_flags = None;
     let mut run_color = FOREGROUND;
     let mut run_end = 0;
     let paint_text =
@@ -741,10 +744,11 @@ fn paint_grid(
     let mut cells = CellIterator::new()?;
     let mut rows = rows.update(&content)?;
     let mut glyph = String::new();
+    let cols = content.cols()?;
     while let Some(line) = rows.next() {
         let row = line.viewport_y()?;
         let mut cells = cells.update(line)?;
-        for col in 0..content.cols()? {
+        for col in 0..cols {
             let Some(cell) = cells.next() else { break };
             let origin = bounds.origin + point(width * f32::from(col), LINE_HEIGHT * row as f32);
             let flags = cell.style()?;
@@ -793,15 +797,15 @@ fn paint_grid(
                 glyph.push(' ');
             }
             let standalone = glyph.len() != 1 || wide == CellWide::Wide;
-            if let Some((origin, previous_row)) = run_position
+            if let Some((origin, previous_row, run_flags)) = run_position
                 && (!drawable
                     || standalone
                     || previous_row != row
                     || run_end != col
-                    || run_flags != Some(flags)
+                    || run_flags != flags
                     || run_color != fg)
             {
-                paint_text(&mut text, origin, run_flags.unwrap(), run_color, window, cx);
+                paint_text(&mut text, origin, run_flags, run_color, window, cx);
                 run_position = None;
             }
             if !drawable
@@ -814,15 +818,14 @@ fn paint_grid(
                 // Wide glyphs and font fallback must not shift the next cell.
                 paint_text(&mut text, origin, flags, fg, window, cx);
             } else {
-                run_position.get_or_insert((origin, row));
-                run_flags = Some(flags);
+                run_position.get_or_insert((origin, row, flags));
                 run_color = fg;
                 run_end = col + 1;
             }
         }
     }
-    if let Some((origin, _)) = run_position {
-        paint_text(&mut text, origin, run_flags.unwrap(), run_color, window, cx);
+    if let Some((origin, _, run_flags)) = run_position {
+        paint_text(&mut text, origin, run_flags, run_color, window, cx);
     }
     content.clean()?;
     Ok(())
@@ -870,6 +873,31 @@ mod tests {
         assert_eq!(engine.selected_text().as_deref(), Some("abc"));
         engine.resize(GridSize { cols: 60, ..SIZE }).unwrap();
         assert_eq!(engine.vt.cols().unwrap(), 60);
+    }
+
+    #[test]
+    fn ghostty_render_snapshot_tracks_styles_and_scrollback() {
+        let (mut engine, _) = Engine::new(GridSize { rows: 2, ..SIZE }, PathBuf::new()).unwrap();
+        engine.write(b"\x1b[1;31mA\x1b[0m\r\nB\r\nC");
+        assert_eq!(engine.vt.scrollback_rows().unwrap(), 1);
+        engine.vt.scroll_viewport(ScrollViewport::Delta(-1));
+        let mut render = engine.render.borrow_mut();
+        let snapshot = render.update(&engine.vt).unwrap();
+        let mut rows = RowIterator::new().unwrap();
+        let mut rows = rows.update(&snapshot).unwrap();
+        let row = rows.next().unwrap();
+        assert_eq!(row.viewport_y().unwrap(), 0);
+        let mut cells = CellIterator::new().unwrap();
+        let mut cells = cells.update(row).unwrap();
+        let cell = cells.next().unwrap();
+        let mut glyph = String::new();
+        cell.graphemes_utf8(&mut glyph).unwrap();
+        assert_eq!(glyph, "A");
+        assert!(cell.style().unwrap().bold);
+        assert_eq!(
+            cell.fg_color().unwrap(),
+            Some(snapshot.colors().unwrap().palette[1])
+        );
     }
 
     #[test]

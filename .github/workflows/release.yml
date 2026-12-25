@@ -145,7 +145,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p artifacts
-          tar -C "target/${{ env.TARGET }}/release" -czf "artifacts/mdpeek-${{ steps.ver.outputs.version }}-${{ env.ASSET_OS }}.tar.gz" mdpeek
+          cp TERMINAL-NOTICES.txt "target/${{ env.TARGET }}/release/"
+          tar -C "target/${{ env.TARGET }}/release" -czf "artifacts/mdpeek-${{ steps.ver.outputs.version }}-${{ env.ASSET_OS }}.tar.gz" mdpeek TERMINAL-NOTICES.txt
 
       - name: Upload packages
         if: github.event_name == 'push'

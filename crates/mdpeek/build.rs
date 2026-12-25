@@ -6,6 +6,7 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=mdpeek.rc");
     println!("cargo:rerun-if-changed=../../packaging/windows/icon.ico");
+    println!("cargo:rerun-if-changed=../../TERMINAL-NOTICES.txt");
     // Fail Windows builds that cannot embed the icon instead of shipping the generic one.
     embed_resource::compile_for("mdpeek.rc", ["mdpeek"], embed_resource::NONE)
         .manifest_required()
