@@ -142,12 +142,17 @@ impl FocusSession {
     }
 }
 
-#[test]
-fn switching_between_reading_and_writing_preserves_the_original_layout() {
-    let writing = FocusSession::toggle(None, ViewMode::Edit, ViewMode::Split);
-    let reading = FocusSession::toggle(writing, ViewMode::Preview, ViewMode::Edit);
-    assert_eq!(reading.unwrap().previous, ViewMode::Split);
-    assert!(FocusSession::toggle(reading, ViewMode::Preview, ViewMode::Preview).is_none());
+#[cfg(test)]
+mod focus_tests {
+    use super::{FocusSession, ViewMode};
+
+    #[test]
+    fn switching_between_reading_and_writing_preserves_the_original_layout() {
+        let writing = FocusSession::toggle(None, ViewMode::Edit, ViewMode::Split);
+        let reading = FocusSession::toggle(writing, ViewMode::Preview, ViewMode::Edit);
+        assert_eq!(reading.unwrap().previous, ViewMode::Split);
+        assert!(FocusSession::toggle(reading, ViewMode::Preview, ViewMode::Preview).is_none());
+    }
 }
 
 pub struct Mdpeek {
