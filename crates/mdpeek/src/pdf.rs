@@ -17,7 +17,7 @@ use std::sync::Arc;
 /// Annotation positions are normalized: `(0.0, 0.0)` is the top-left corner of the page as
 /// rendered (after its crop box and rotation) and `(1.0, 1.0)` the bottom-right, matching the
 /// layout of the rendered page.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub enum Annotation {
     /// Freehand stroke through the given points.
     Ink(Vec<(f32, f32)>),

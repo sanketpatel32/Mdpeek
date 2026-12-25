@@ -1,6 +1,6 @@
 # Contributing to mdpeek
 
-Mdpeek is now a native Rust application built with GPUI. Keep changes small, focused, and easy to review.
+MDpeek uses a Rust host, local Solid 2 interface, WebGPU graphics and native libghostty-vt. The GPUI interface is available with `--classic`. Keep changes small, focused, and easy to review.
 
 ## Development setup
 
@@ -12,13 +12,14 @@ For a signed installer, use the [release workflow](https://github.com/sanketpate
 
 1. Install a current stable Rust toolchain with `rustfmt` and `clippy`.
 2. The terminal uses native libghostty-vt. On Linux, install Zig 0.17.x on your PATH for the source build. Windows x64 MSVC and macOS use checksum-verified prebuilt static libraries. Cargo selects rust-lld on Windows x64. The first build needs network access to the Ghostty release files.
-3. Install platform dependencies required by GPUI. On Debian/Ubuntu:
+3. Install Node.js 24 and run `npm --prefix ui ci` followed by `npm --prefix ui run build`. Repeat the build after frontend changes. Rust embeds the resulting HTML into the executable.
+4. Install platform dependencies for the system WebView and GPUI. On Windows use the WebView2 Runtime. On Debian/Ubuntu:
 
    ```bash
-   sudo apt-get install libxkbcommon-x11-dev libwayland-dev libxkbcommon-dev
+   sudo apt-get install libxkbcommon-x11-dev libwayland-dev libxkbcommon-dev libfontconfig-dev libwebkit2gtk-4.1-dev libgtk-3-dev
    ```
 
-4. Run the app:
+5. Run the app:
 
    ```bash
    cargo run -p mdpeek

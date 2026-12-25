@@ -2046,7 +2046,7 @@ pub enum JsonAction {
     Minify,
 }
 
-fn validate_json(source: &str) -> serde_json::Result<()> {
+pub(crate) fn validate_json(source: &str) -> serde_json::Result<()> {
     serde_json::from_str::<serde::de::IgnoredAny>(source).map(|_| ())
 }
 
@@ -2063,7 +2063,7 @@ fn json_error_offset(source: &str, error: &serde_json::Error) -> usize {
 }
 
 // Called only after validation, so nested delimiters are balanced.
-fn rewrite_json(source: &str, compact: bool) -> Result<String> {
+pub(crate) fn rewrite_json(source: &str, compact: bool) -> Result<String> {
     anyhow::ensure!(
         source.len() <= MAX_TEXT_BYTES as usize,
         "JSON is too large to format"

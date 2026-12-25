@@ -32,6 +32,13 @@ jobs:
             if ((Get-FileHash $setup).Hash -ne $digest) { throw 'Rustup checksum mismatch' }
             & $setup -y --profile minimal --default-toolchain stable --component rustfmt,clippy
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - run:
+          name: Bundle the Solid interface
+          command: |
+            npm --prefix ui ci
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            npm --prefix ui run build
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - restore_cache:
           keys:
             - mdpeek-win-cargo-v1-{{ checksum "Cargo.lock" }}

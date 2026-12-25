@@ -1,0 +1,307 @@
+import { createSignal, createEffect, For, onCleanup } from "solid-js";
+import { marked } from "marked";
+import DOMPurify from "dompurify";
+import { surface } from "./gpu";
+import { call } from "./bridge";
+
+export function preview(text) {
+  const source = text
+    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "")
+    .replace(
+      /\[\[([^\]\n]+)\]\]/g,
+      (_, v) =>
+        "[" + v + "](" + encodeURI(v.endsWith(".md") ? v : v + ".md") + ")",
+    );
+  return DOMPurify.sanitize(marked.parse(source), {
+    ALLOWED_TAGS:
+      "a p h1 h2 h3 h4 h5 h6 ul ol li pre code blockquote em strong del hr br table thead tbody th tr td img input details summary kbd mark sup sub".split(
+        " ",
+      ),
+    ALLOWED_ATTR: [
+      "alt",
+      "href",
+      "src",
+      "type",
+      "checked",
+      "disabled",
+      "title",
+      "start",
+    ],
+    ALLOW_DATA_ATTR: false,
+    ALLOW_ARIA_ATTR: false,
+  });
+}
+export function Preview(p) {
+  let el;
+  createEffect(
+    () => [p.text, p.path],
+    ([text, path]) => {
+      const host = el;
+      host.innerHTML = preview(text);
+      const tasks = p.tasks;
+      host.querySelectorAll("input").forEach((box, i) => {
+        box.type = "checkbox";
+        box.disabled = !tasks[i];
+        box.onchange = () => p.toggle(tasks[i]);
+      });
+      for (const img of host.querySelectorAll("img")) {
+        const src = img.getAttribute("src");
+        if (!src || src.startsWith("data:")) continue;
+        img.removeAttribute("src");
+        if (path && !/^\w+:/.test(src))
+          call("relative", {
+            path,
+            root: p.root,
+            text: decodeURI(src),
+            image: true,
+          })
+            .then((uri) => (img.src = uri))
+            .catch(() => (img.title = "Image unavailable"));
+      }
+    },
+  );
+  return (
+    <article
+      ref={el}
+      class="prose"
+      onClick={(e) => {
+        const link = e.target.closest("a");
+        if (!link) return;
+        e.preventDefault();
+        const href = link.getAttribute("href");
+        if (!href) return;
+        if (href[0] === "#") {
+          const slug = decodeURIComponent(href.slice(1));
+          [...el.querySelectorAll("h1,h2,h3,h4,h5,h6")]
+            .find(
+              (h) => h.textContent.toLowerCase().replace(/\s+/g, "-") === slug,
+            )
+            ?.scrollIntoView();
+          return;
+        }
+        if (/^https?:/i.test(href)) {
+          navigator.clipboard.writeText(href);
+          p.notify("Web link copied");
+          return;
+        }
+        p.openLink(decodeURI(href.split("#")[0]));
+      }}
+    />
+  );
+}
+export function Media(p) {
+  let canvas,
+    overlay,
+    renderer,
+    disposed = false;
+  const [tool, setTool] = createSignal("Ink");
+  let draft;
+  const marks = () => p.doc.marks[p.doc.index] || [];
+  const coords = (e) => [
+    e.offsetX / overlay.clientWidth,
+    e.offsetY / overlay.clientHeight,
+  ];
+  function paint() {
+    if (!overlay) return;
+    const c = overlay.getContext("2d"),
+      w = overlay.width,
+      h = overlay.height;
+    c.clearRect(0, 0, w, h);
+    for (const mark of [...marks(), draft].filter(Boolean)) {
+      if (mark.Ink) {
+        c.beginPath();
+        for (const [x, y] of mark.Ink) c.lineTo(w * x, h * y);
+        c.strokeStyle = "#d73747";
+        c.lineWidth = 4;
+        c.stroke();
+      }
+      if (mark.Highlight) {
+        const {
+          start: [x, y],
+          end: [u, v],
+        } = mark.Highlight;
+        c.fillStyle = "#ffd83166";
+        c.fillRect(w * x, h * y, w * (u - x), h * (v - y));
+      }
+      if (mark.Note) {
+        const {
+          at: [x, y],
+          text,
+        } = mark.Note;
+        c.font = "22px sans-serif";
+        c.fillStyle = "#ffec8c";
+        c.fillRect(x * w, y * h, c.measureText(text).width + 16, 36);
+        c.fillStyle = "#202020";
+        c.fillText(text, x * w + 8, y * h + 26);
+      }
+    }
+  }
+  function add(mark) {
+    if (!mark) return;
+    const d = p.doc;
+    (d.marks[d.index] ??= []).push(mark);
+    draft = null;
+    paint();
+    p.changed();
+  }
+  createEffect(
+    () => p.doc.image,
+    (src) => {
+      const img = new Image();
+      img.onload = async () => {
+        if (disposed || src !== p.doc.image) return;
+        renderer ??= await surface(canvas);
+        if (disposed || src !== p.doc.image) return;
+        renderer.image(img);
+        if (overlay) {
+          overlay.width = canvas.width;
+          overlay.height = canvas.height;
+          paint();
+        }
+      };
+      img.onerror = () => p.notify("Could not decode image");
+      img.src = src;
+    },
+  );
+  onCleanup(() => {
+    disposed = true;
+    renderer?.release();
+  });
+  return (
+    <div class="media">
+      <div class="bar">
+        {p.doc.count > 1 && (
+          <>
+            <button disabled={!p.doc.index} onClick={() => p.page(-1)}>
+              ‹
+            </button>
+            {p.doc.sheet || p.doc.index + 1} / {p.doc.count}
+            <button
+              disabled={p.doc.index + 1 >= p.doc.count}
+              onClick={() => p.page(1)}
+            >
+              ›
+            </button>
+          </>
+        )}
+        {p.doc.kind === "Pdf" && (
+          <>
+            <For each={["Ink", "Highlight", "Note"]}>
+              {(t) => (
+                <button
+                  aria-pressed={String(tool() === t)}
+                  onClick={() => setTool(t)}
+                >
+                  {t}
+                </button>
+              )}
+            </For>
+            <button
+              onClick={() => {
+                marks().pop();
+                paint();
+                p.changed();
+              }}
+            >
+              Undo
+            </button>
+            <button
+              onClick={async () => {
+                if (
+                  await call("annotate", {
+                    path: p.doc.path,
+                    marks: p.doc.marks,
+                  })
+                ) {
+                  p.doc.marks = {};
+                  paint();
+                  p.changed();
+                  p.notify("PDF copy saved");
+                }
+              }}
+            >
+              Save copy
+            </button>
+          </>
+        )}
+        <button onClick={() => p.zoom(-0.1)}>−</button>
+        <button onClick={() => p.zoom(0)}>
+          {Math.round(p.zoomLevel * 100)}%
+        </button>
+        <button onClick={() => p.zoom(0.1)}>+</button>
+      </div>
+      <div class="media-scroll">
+        <div class="sheet" style={{ width: 100 * p.zoomLevel + "%" }}>
+          <canvas ref={canvas} aria-label={p.doc.name} />
+          {p.doc.kind === "Pdf" && (
+            <canvas
+              class="marks"
+              ref={overlay}
+              onPointerDown={(e) => {
+                overlay.setPointerCapture(e.pointerId);
+                const at = coords(e);
+                if (tool() === "Note") {
+                  const text = prompt("Note");
+                  if (text) add({ Note: { at, text } });
+                } else
+                  draft =
+                    tool() === "Ink"
+                      ? { Ink: [at] }
+                      : { Highlight: { start: at, end: at } };
+              }}
+              onPointerMove={(e) => {
+                if (!draft) return;
+                if (draft.Ink) draft.Ink.push(coords(e));
+                else draft.Highlight.end = coords(e);
+                paint();
+              }}
+              onPointerUp={() => add(draft)}
+              onPointerCancel={() => {
+                draft = null;
+                paint();
+              }}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+export function Grid(p) {
+  return (
+    <section class="media">
+      <div class="bar">
+        {p.doc.count > 1 && (
+          <>
+            <button disabled={!p.doc.index} onClick={() => p.page(-1)}>
+              ‹
+            </button>
+            {p.doc.sheet}
+            <button
+              disabled={p.doc.index + 1 >= p.doc.count}
+              onClick={() => p.page(1)}
+            >
+              ›
+            </button>
+          </>
+        )}
+        {p.doc.rows.length} of {p.doc.dimensions[0]} rows ·{" "}
+        {p.doc.rows[0]?.length || 0} of {p.doc.dimensions[1]} columns
+      </div>
+      <div class="media-scroll">
+        <table>
+          <tbody>
+            <For each={p.doc.rows}>
+              {(row, i) => (
+                <tr>
+                  <th>{i() + 1}</th>
+                  <For each={row}>{(cell) => <td>{cell}</td>}</For>
+                </tr>
+              )}
+            </For>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}

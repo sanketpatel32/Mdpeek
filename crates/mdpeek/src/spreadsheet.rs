@@ -84,6 +84,20 @@ impl Default for Sheet {
 }
 
 impl Sheet {
+    pub(crate) fn web_rows(&self) -> Vec<Vec<&str>> {
+        let cols = self.columns.min(256);
+        (0..self.rows.min(100_000 / cols.max(1)))
+            .map(|r| {
+                (0..cols)
+                    .map(|c| self.cells.get(&(r, c)).map_or("", |v| v.as_ref()))
+                    .collect()
+            })
+            .collect()
+    }
+    pub(crate) fn dimensions(&self) -> (usize, usize) {
+        (self.rows, self.columns)
+    }
+
     pub fn delimited(source: &str, delimiter: u8) -> Result<Self> {
         let mut reader = csv::ReaderBuilder::new()
             .delimiter(delimiter)

@@ -1,0 +1,1200 @@
+import { createSignal, For, Show, createMemo } from "solid-js";
+import { render } from "@solidjs/web";
+import {
+  PanelLeft,
+  LayoutGrid,
+  ChevronDown,
+  Plus,
+  X,
+  Ellipsis,
+  SquareTerminal,
+  FileText,
+  FolderOpen,
+  Search,
+  Settings,
+  Sun,
+  Moon,
+  Columns2,
+  ArrowDownToLine,
+  Pin,
+  Check,
+  FilePlus,
+  PanelBottom,
+  Save,
+  Code,
+  Eye,
+  BookOpen,
+  History,
+  Copy,
+  Command,
+  createElement,
+} from "lucide";
+import { call } from "./bridge";
+import { Preview, Media, Grid } from "./document";
+import { Terminal } from "./terminal";
+import "./style.css";
+const icon = (data, size = 16) =>
+  createElement(data, {
+    width: size,
+    height: size,
+    "stroke-width": 1.65,
+    "aria-hidden": "true",
+  });
+const fileName = (path) => path?.split(/[\\/]/).pop();
+let count = 0;
+const emptySpace = (name) => ({
+  name,
+  open_paths: [],
+  active: 0,
+  root_dir: null,
+  sidebar_visible: false,
+  document_positions: {},
+});
+const fresh = (text = "", name = "Untitled.md") => ({
+  text,
+  name,
+  kind: name.endsWith(".md")
+    ? "Markdown"
+    : name.endsWith(".json")
+      ? "Json"
+      : "PlainText",
+  mode: "Edit",
+  saved: "",
+  zoom: 1,
+  marks: {},
+});
+const dirty = (d) =>
+  d.text !== d.saved || Object.values(d.marks).some((x) => x.length);
+const [state, commit] = createSignal({});
+const s = {
+  tabs: [],
+  files: [],
+  active: 0,
+  settings: { editor_word_wrap: true, page_width: "standard" },
+  space: emptySpace("Default"),
+  other_spaces: [],
+  recent_paths: [],
+  pinned_paths: [],
+  templates: [],
+  dark_mode: matchMedia("(prefers-color-scheme:dark)").matches,
+  terms: [],
+  activeTerm: 0,
+};
+const doc = () => state().tabs?.[state().active];
+const current = () => s.tabs[s.active];
+const [menu, setMenu] = createSignal("");
+const [query, setQuery] = createSignal("");
+const [results, setResults] = createSignal([]);
+const [notice, setNotice] = createSignal("");
+let noticeTimer,
+  saveTimer,
+  editor,
+  dialog,
+  filter,
+  ready = false;
+function notify(message) {
+  setNotice(message);
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => setNotice(""), 5000);
+}
+window.addEventListener("unhandledrejection", (event) =>
+  notify(event.reason?.message || String(event.reason)),
+);
+function recordSpace() {
+  const disk = s.tabs.filter((d) => d.path);
+  s.space.open_paths = disk.map((d) => d.path);
+  s.space.active = Math.max(0, disk.indexOf(current()));
+  for (const d of disk)
+    s.space.document_positions[d.path] = {
+      mode: d.mode,
+      cursor: d.cursor || 0,
+      editor_scroll_y: d.scroll || 0,
+      preview_item: 0,
+      preview_offset_in_item: 0,
+    };
+}
+function update(persist = false) {
+  commit({ ...s });
+  if (!ready || !window.ipc) return;
+  const d = current();
+  const changed = s.tabs.some(dirty);
+  const title = (d ? (dirty(d) ? "• " : "") + d.name + " — " : "") + "MDpeek";
+  if (title !== document.title || changed !== s.dirty) {
+    s.dirty = changed;
+    document.title = title;
+    call("title", { title, dirty: changed });
+  }
+  if (persist) {
+    recordSpace();
+    call("session", {
+      state: {
+        ...s.space,
+        active_space: 0,
+        other_spaces: s.other_spaces,
+        recent_paths: s.recent_paths,
+        pinned_paths: s.pinned_paths,
+        dark_mode: s.dark_mode,
+      },
+    });
+  }
+}
+function add(data) {
+  if (!data) return;
+  const old = s.tabs.find((d) => d.path && d.path === data.path);
+  if (old) {
+    activate(s.tabs.indexOf(old));
+    return;
+  }
+  const pos = s.space.document_positions[data.path];
+  const mode =
+    data.mode ||
+    pos?.mode ||
+    (data.kind === "Markdown" || data.image || data.rows ? "Preview" : "Edit");
+  s.tabs = [
+    ...s.tabs,
+    {
+      zoom: 1,
+      saved: data.text,
+      marks: {},
+      ...data,
+      mode,
+      cursor: pos?.cursor,
+      scroll: pos?.editor_scroll_y,
+    },
+  ];
+  if (data.path)
+    s.recent_paths = [
+      data.path,
+      ...s.recent_paths.filter((x) => x !== data.path),
+    ].slice(0, 20);
+  activate(s.tabs.length - 1);
+}
+function activeEditor() {
+  return editor?.isConnected ? editor : null;
+}
+function remember() {
+  const d = current(),
+    el = activeEditor();
+  if (d && el) {
+    d.cursor = el.selectionStart;
+    d.scroll = el.scrollTop;
+  }
+}
+function activate(i) {
+  remember();
+  s.active = Math.max(0, i);
+  update(true);
+  requestAnimationFrame(() => {
+    document
+      .querySelector("[aria-selected=true]")
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const el = activeEditor(),
+      d = current();
+    if (el && d) {
+      el.value = d.text;
+      el.setSelectionRange(d.cursor || 0, d.cursor || 0);
+      el.scrollTop = d.scroll || 0;
+      if (d.mode === "Edit" && !menu()) el.focus();
+    }
+  });
+}
+function close(d = current()) {
+  if (!d || (dirty(d) && !confirm("Discard changes to " + d.name + "?")))
+    return;
+  const previous = current();
+  s.tabs = s.tabs.filter((x) => x !== d);
+  s.active =
+    previous === d
+      ? Math.min(s.active, s.tabs.length - 1)
+      : s.tabs.indexOf(previous);
+  editor = null;
+  activate(s.active);
+}
+async function open(path) {
+  const i = s.tabs.findIndex((d) => d.path && d.path === path);
+  if (i >= 0) return activate(i);
+  add(await call(path ? "read" : "open", { path }));
+}
+async function folder() {
+  const dir = await call("folder");
+  if (!dir) return;
+  s.space.root_dir = dir;
+  s.space.sidebar_visible = true;
+  s.files = await call("files", { root: dir });
+  update(true);
+}
+async function loadSpace() {
+  const files = s.space.open_paths.slice(),
+    active = s.space.active;
+  s.space.document_positions ??= {};
+  s.tabs = [];
+  s.active = 0;
+  s.files = [];
+  if (s.space.root_dir)
+    try {
+      s.files = await call("files", { root: s.space.root_dir });
+    } catch (e) {
+      notify(e.message);
+    }
+  for (const path of files)
+    try {
+      await open(path);
+    } catch (e) {
+      notify(e.message);
+    }
+  activate(Math.min(active, s.tabs.length - 1));
+}
+async function changeSpace(space) {
+  if (s.tabs.some(dirty)) {
+    notify("Save your changes before switching spaces");
+    return;
+  }
+  if (
+    s.terms.length &&
+    !confirm("Close the current terminal sessions and switch spaces?")
+  )
+    return;
+  recordSpace();
+  s.other_spaces = [s.space, ...s.other_spaces.filter((x) => x !== space)];
+  s.space = space;
+  s.terms = [];
+  s.showTerm = false;
+  ready = false;
+  await loadSpace();
+  ready = true;
+  update(true);
+}
+async function start() {
+  update();
+  if (!window.ipc) {
+    ready = true;
+    return;
+  }
+  const { session, settings, templates } = await call("init");
+  const {
+    other_spaces,
+    recent_paths,
+    pinned_paths,
+    dark_mode,
+    active_space,
+    ...space
+  } = session;
+  Object.assign(s, {
+    other_spaces,
+    recent_paths,
+    pinned_paths,
+    dark_mode,
+    space,
+    settings,
+    templates,
+  });
+  await loadSpace();
+  ready = true;
+  update();
+}
+async function save(as = false, d = current()) {
+  if (!d || d.text == null || d.saving) return;
+  d.saving = true;
+  const text = d.text;
+  try {
+    const result = await call("save", { text, as, path: d.path, name: d.name });
+    if (result) {
+      const latest = d.text;
+      Object.assign(d, result, {
+        saved: result.text,
+        text: latest === text ? result.text : latest,
+      });
+      s.recent_paths = [
+        d.path,
+        ...s.recent_paths.filter((p) => p !== d.path),
+      ].slice(0, 20);
+      update(true);
+      notify("Saved " + d.name);
+    }
+  } finally {
+    d.saving = false;
+  }
+}
+function edit(text) {
+  const d = current();
+  d.text = text;
+  update();
+  clearTimeout(saveTimer);
+  if (s.settings.autosave && d.path)
+    saveTimer = setTimeout(() => {
+      if (s.tabs.includes(d) && dirty(d)) save(false, d);
+    }, 900);
+}
+function mode(value) {
+  remember();
+  current().mode = value;
+  update(true);
+  requestAnimationFrame(() => {
+    const el = activeEditor();
+    if (el) {
+      el.focus();
+      el.setSelectionRange(current().cursor || 0, current().cursor || 0);
+    }
+  });
+}
+function jump(line) {
+  const d = current();
+  d.cursor = d.text
+    .split("\n")
+    .slice(0, line)
+    .reduce((n, l) => n + l.length + 1, 0);
+  if (d.mode === "Preview") d.mode = "Split";
+  update();
+  requestAnimationFrame(() => {
+    const el = activeEditor();
+    if (el) {
+      el.focus();
+      el.setSelectionRange(d.cursor, d.cursor);
+      el.scrollTop = Math.max(0, line * 23 - 80);
+    }
+  });
+}
+function insert(left, right = "") {
+  const d = current();
+  if (!d) return;
+  const el = activeEditor(),
+    a = el?.selectionStart ?? d.cursor ?? 0,
+    b = el?.selectionEnd ?? a;
+  if (!el) mode("Edit");
+  const value = d.text;
+  edit(value.slice(0, a) + left + value.slice(a, b) + right + value.slice(b));
+  requestAnimationFrame(() => {
+    editor?.focus();
+    editor?.setSelectionRange(a + left.length, b + left.length);
+  });
+}
+function zoom(delta) {
+  const d = current();
+  d.zoom = delta ? Math.max(0.4, Math.min(4, d.zoom + delta)) : 1;
+  update();
+}
+function config(key, value) {
+  s.settings = { ...s.settings, [key]: value };
+  update();
+  if (window.ipc) call("settings", { settings: s.settings });
+}
+function panel() {
+  s.space.sidebar_visible = !s.space.sidebar_visible;
+  update(true);
+}
+function terminal(newPane = false) {
+  if (newPane || !s.terms.length) {
+    s.activeTerm = ++count;
+    s.terms = [...s.terms, s.activeTerm];
+    s.showTerm = true;
+  } else s.showTerm = !s.showTerm;
+  update();
+  requestAnimationFrame(() =>
+    document.querySelector(".term-slot:not([hidden]) textarea")?.focus(),
+  );
+}
+function closeTerm(id) {
+  s.terms = s.terms.filter((x) => x !== id);
+  s.activeTerm = s.terms.at(-1);
+  s.showTerm = !!s.terms.length;
+  update();
+}
+function pin(d) {
+  s.pinned_paths = s.pinned_paths.includes(d.path)
+    ? s.pinned_paths.filter((x) => x !== d.path)
+    : [d.path, ...s.pinned_paths];
+  update(true);
+}
+function outline(text) {
+  let fence = false;
+  const lines = [];
+  (text || "").split("\n").forEach((line, i) => {
+    if (/^\s*(```|~~~)/.test(line)) fence = !fence;
+    if (fence) return;
+    const head = line.match(/^(#{1,6})\s+(.+)/),
+      task = line.match(/^\s*(?:[-*+]|\d+\.)\s+\[([ xX])\]\s+(.+)/);
+    if (head || task)
+      lines.push({
+        line: i,
+        title: (head || task)[2],
+        level: head?.[1].length || 1,
+        task: !!task,
+        done: task && task[1] !== " ",
+      });
+  });
+  return lines;
+}
+function toggle(t) {
+  const lines = current().text.split("\n");
+  lines[t.line] = lines[t.line].replace(/\[[ xX]\]/, t.done ? "[ ]" : "[x]");
+  edit(lines.join("\n"));
+}
+function popup(name) {
+  setMenu(name);
+  setQuery("");
+  setResults([]);
+  if (!dialog.open) dialog.showModal();
+  requestAnimationFrame(() => filter?.focus());
+}
+function dismiss() {
+  dialog.close();
+  setMenu("");
+}
+function option(label, action, glyph = FileText, hint = "") {
+  return { label, action, glyph, hint };
+}
+function actions(name) {
+  const d = current(),
+    root = s.space.root_dir,
+    files = s.files;
+  const run = (label, action, glyph, hint) =>
+    option(label, action, glyph, hint);
+  const newDocs = [
+    run("New Markdown", () => add(fresh()), FilePlus, "Ctrl N"),
+    run("New text file", () => add(fresh("", "Untitled.txt"))),
+    run("New JSON file", () => add(fresh("{}", "Untitled.json")), Code),
+    ...s.templates.map((t) => run(t.name, () => add(fresh(t.text)))),
+  ];
+  if (name === "New") return newDocs;
+  if (name === "Spaces")
+    return [
+      run(
+        "New space",
+        () => {
+          const n = prompt("Space name")?.trim();
+          if (n) changeSpace(emptySpace(n));
+        },
+        Plus,
+      ),
+      run(
+        "Rename space",
+        () => {
+          const n = prompt("Space name", s.space.name)?.trim();
+          if (n) {
+            s.space.name = n;
+            update(true);
+          }
+        },
+        LayoutGrid,
+      ),
+      ...s.other_spaces.map((x) =>
+        run(x.name, () => changeSpace(x), LayoutGrid),
+      ),
+    ];
+  if (name === "Tabs")
+    return s.tabs.map((d, i) =>
+      run(d.name, () => activate(i), i === s.active ? Check : FileText, d.path),
+    );
+  if (name === "Quick open")
+    return [...new Set([...s.pinned_paths, ...s.recent_paths, ...files])].map(
+      (path) => run(fileName(path), () => open(path), FileText, path),
+    );
+  if (name === "View")
+    return [
+      ...["Edit", "Split", "Preview"].map((m, i) =>
+        run(
+          m,
+          () => mode(m),
+          [Code, Columns2, Eye][i],
+          d.mode === m ? "✓" : "",
+        ),
+      ),
+      ...["standard", "wide", "full"].map((w) =>
+        run(
+          w[0].toUpperCase() + w.slice(1) + " width",
+          () => config("page_width", w),
+          BookOpen,
+          s.settings.page_width === w ? "✓" : "",
+        ),
+      ),
+      run(
+        "Reading mode",
+        () => {
+          s.focus = true;
+          mode("Preview");
+        },
+        BookOpen,
+        "F11",
+      ),
+    ];
+  if (name === "Settings")
+    return [
+      run(
+        s.dark_mode ? "Light theme" : "Dark theme",
+        () => {
+          s.dark_mode = !s.dark_mode;
+          update(true);
+        },
+        s.dark_mode ? Sun : Moon,
+      ),
+      ...Object.entries({
+        editor_word_wrap: "Wrap text",
+        editor_line_numbers: "Line numbers",
+        autosave: "Autosave",
+        version_history: "Local version history",
+        typewriter_mode: "Typewriter mode",
+      }).map(([key, label]) =>
+        run(
+          label,
+          () => config(key, !s.settings[key]),
+          Settings,
+          s.settings[key] ? "On" : "Off",
+        ),
+      ),
+    ];
+  if (name === "Format")
+    return [
+      ["Bold", "**", "**"],
+      ["Italic", "_", "_"],
+      ["Heading", "## "],
+      ["Task", "- [ ] "],
+      ["Code", "`", "`"],
+      ["Quote", "> "],
+      ["Link", "[", "](https://)"],
+      ["Table", "| Name | Value |\n| --- | --- |\n|  |  |\n"],
+    ].map(([label, a, b]) => run(label, () => insert(a, b), Code));
+  const list = [
+    ...newDocs,
+    run("Open file", () => open(), FolderOpen, "Ctrl O"),
+    run("Open folder", folder, FolderOpen, "Ctrl Shift E"),
+    run("Quick open", () => popup("Quick open"), Search, "Ctrl P"),
+    run(
+      "Search in folder",
+      () => (root ? popup("Search") : folder()),
+      Search,
+      "Ctrl Shift F",
+    ),
+    run("Toggle terminal", () => terminal(), SquareTerminal),
+    run("Settings", () => popup("Settings"), Settings, "Ctrl ,"),
+  ];
+  if (d?.text != null) {
+    list.unshift(
+      run("Save", () => save(), Save, "Ctrl S"),
+      run("Save as…", () => save(true), Save, "Ctrl Shift S"),
+    );
+    if (d.kind === "Json")
+      for (const [label, compact] of [
+        ["Format JSON", false],
+        ["Minify JSON", true],
+      ])
+        list.push(
+          run(
+            label,
+            async () => edit(await call("json", { text: d.text, compact })),
+            Code,
+          ),
+        );
+    if (d.kind === "Markdown") {
+      list.push(
+        run(
+          "Check links",
+          async () => {
+            const issues = await call("links", {
+              path: d.path,
+              root,
+              text: d.text,
+            });
+            alert(issues.join("\n") || "No broken local links");
+          },
+          Check,
+        ),
+      );
+      for (const format of ["html", "pdf", "txt"])
+        list.push(
+          run(
+            "Export " + format.toUpperCase(),
+            () => call("export", { name: d.name, text: d.text, format }),
+            ArrowDownToLine,
+          ),
+        );
+      if (d.path)
+        list.push(
+          run(
+            "Version history",
+            async () => {
+              const versions = await call("history", { path: d.path });
+              popup("History");
+              setResults(
+                versions.map((label, index) =>
+                  run(
+                    label,
+                    async () =>
+                      add(
+                        fresh(
+                          await call("history", { path: d.path, index }),
+                          "Restored.md",
+                        ),
+                      ),
+                    History,
+                  ),
+                ),
+              );
+            },
+            History,
+          ),
+        );
+    }
+  }
+  if (d?.path)
+    list.push(
+      run(
+        s.pinned_paths.includes(d.path) ? "Unpin file" : "Pin file",
+        () => pin(d),
+        Pin,
+      ),
+    );
+  return list;
+}
+
+function choose(o) {
+  if (o) {
+    dismiss();
+    o.action();
+  }
+}
+function resize(e, variable, axis, reverse = false) {
+  const root = document.querySelector("main"),
+    b = e.currentTarget.parentNode.getBoundingClientRect();
+  const move = (ev) => {
+    const ratio =
+      axis === "x"
+        ? (ev.clientX - b.left) / b.width
+        : (ev.clientY - b.top) / b.height;
+    root.style.setProperty(
+      variable,
+      Math.min(80, Math.max(15, (reverse ? 1 - ratio : ratio) * 100)) + "%",
+    );
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener(
+    "pointerup",
+    () => window.removeEventListener("pointermove", move),
+    { once: true },
+  );
+}
+function App() {
+  const lines = createMemo(() => outline(doc()?.text));
+  const options = createMemo(() => {
+    state();
+    const m = menu();
+    if (!m) return [];
+    if (m === "Search" || m === "History") return results();
+    const q = query().toLowerCase();
+    return actions(m)
+      .filter((x) => (x.label + " " + x.hint).toLowerCase().includes(q))
+      .slice(0, 150);
+  });
+  const page = async (delta) => {
+    const d = current();
+    Object.assign(
+      d,
+      await call("read", { path: d.path, index: d.index + delta }),
+    );
+    update();
+  };
+  const Button = (p) => (
+    <button
+      title={p.name}
+      aria-label={p.name}
+      aria-pressed={p.pressed == null ? undefined : String(p.pressed)}
+      onClick={p.click}
+    >
+      {icon(p.icon)}
+      {p.children}
+    </button>
+  );
+  const row = (path) => (
+    <button title={path} onClick={() => open(path)}>
+      {icon(FileText, 14)}
+      <span>{fileName(path)}</span>
+    </button>
+  );
+  const welcome = (
+    <div class="welcome">
+      <div>
+        <div class="brand">{icon(BookOpen, 28)} MDpeek</div>
+        <h1>Open a document</h1>
+        <button onClick={() => open()}>
+          {icon(FolderOpen)} Open file <kbd>Ctrl O</kbd>
+        </button>
+        <button onClick={() => add(fresh())}>
+          {icon(FilePlus)} New Markdown <kbd>Ctrl N</kbd>
+        </button>
+        <button onClick={folder}>
+          {icon(LayoutGrid)} Open folder <kbd>Ctrl Shift E</kbd>
+        </button>
+        <Show when={state().recent_paths?.length}>
+          <h4>Recent files</h4>
+          <For each={state().recent_paths.slice(0, 5)}>{row}</For>
+        </Show>
+      </div>
+    </div>
+  );
+  return (
+    <main class={state().dark_mode ? "dark" : ""}>
+      <Show when={!state().focus}>
+        <header>
+          <Button
+            name="Toggle sidebar"
+            icon={PanelLeft}
+            click={panel}
+            pressed={state().space?.sidebar_visible}
+          />
+          <Button name="Spaces" icon={LayoutGrid} click={() => popup("Spaces")}>
+            <span class="space">{state().space?.name}</span>
+            {icon(ChevronDown, 13)}
+          </Button>
+          <div class="tabs" role="tablist" aria-label="Documents">
+            <For each={state().tabs}>
+              {(d, i) => (
+                <div
+                  class="tab"
+                  onAuxClick={(e) => {
+                    if (e.button === 1) close(d);
+                  }}
+                >
+                  <button
+                    role="tab"
+                    aria-selected={String(state().active === i())}
+                    tabIndex={state().active === i() ? 0 : -1}
+                    title={d.path || d.name}
+                    onClick={() => activate(i())}
+                    onKeyDown={(e) => {
+                      if (
+                        ["ArrowRight", "ArrowLeft", "Home", "End"].includes(
+                          e.key,
+                        )
+                      ) {
+                        e.preventDefault();
+                        activate(
+                          e.key === "Home"
+                            ? 0
+                            : e.key === "End"
+                              ? s.tabs.length - 1
+                              : (i() +
+                                  (e.key === "ArrowRight" ? 1 : -1) +
+                                  s.tabs.length) %
+                                s.tabs.length,
+                        );
+                        requestAnimationFrame(() =>
+                          document
+                            .querySelector("[aria-selected=true]")
+                            ?.focus(),
+                        );
+                      }
+                    }}
+                  >
+                    {state().tabs?.includes(d) && dirty(d) && <i />}
+                    <span>{state().tabs?.includes(d) && d.name}</span>
+                  </button>
+                  <Button
+                    name={"Close " + d.name}
+                    icon={X}
+                    click={() => close(d)}
+                  />
+                </div>
+              )}
+            </For>
+          </div>
+          <Button name="New" icon={Plus} click={() => popup("New")} />
+          <Show when={state().tabs?.length > 1}>
+            <Button
+              name="Tabs"
+              icon={ChevronDown}
+              click={() => popup("Tabs")}
+            />
+          </Show>
+          <Show when={doc()?.text != null}>
+            <small class="stats">
+              {(doc()?.text?.match(/\S+/g)?.length || 0).toLocaleString()} words
+            </small>
+            <Show
+              when={doc()?.kind === "Markdown" && doc()?.mode !== "Preview"}
+            >
+              <button onClick={() => popup("Format")}>Aa</button>
+            </Show>
+            <button onClick={() => popup("View")}>
+              {doc()?.mode}
+              {icon(ChevronDown, 14)}
+            </button>
+          </Show>
+          <Button
+            name="Terminal"
+            icon={SquareTerminal}
+            click={() => terminal()}
+            pressed={state().showTerm}
+          />
+          <Button
+            name="Commands"
+            icon={Ellipsis}
+            click={() => popup("Commands")}
+          />
+        </header>
+      </Show>
+      <div class="workspace">
+        <Show when={state().space?.sidebar_visible && !state().focus}>
+          <aside>
+            <div class="bar">
+              <strong>{fileName(state().space.root_dir) || "Workspace"}</strong>
+              <Button
+                icon={Search}
+                name="Quick open"
+                click={() => popup("Quick open")}
+              />
+              <Button icon={FolderOpen} name="Open folder" click={folder} />
+            </div>
+            <Show when={state().pinned_paths?.length}>
+              <h4>Pinned</h4>
+              <For each={state().pinned_paths}>{row}</For>
+            </Show>
+            <Show when={lines().length}>
+              <h4>Outline</h4>
+              <For each={lines()}>
+                {(t) => (
+                  <button
+                    style={{ "padding-left": 8 + t.level * 8 + "px" }}
+                    onClick={() => jump(t.line)}
+                  >
+                    {t.task ? (t.done ? "☑" : "☐") : "#"} <span>{t.title}</span>
+                  </button>
+                )}
+              </For>
+            </Show>
+            <Show when={state().files?.length}>
+              <h4>Files</h4>
+              <For each={state().files.slice(0, 500)}>{row}</For>
+            </Show>
+            <Show when={!state().files?.length && !lines().length}>
+              <button onClick={folder}>{icon(Plus)} Open folder</button>
+            </Show>
+          </aside>
+        </Show>
+        <div class="desk">
+          <section
+            class="pages"
+            role="tabpanel"
+            aria-label={doc()?.name || "Home"}
+            style={{
+              "--page": { standard: "820px", wide: "1020px", full: "100%" }[
+                state().settings?.page_width
+              ],
+              "--zoom": doc()?.zoom || 1,
+            }}
+          >
+            <Show when={doc()} fallback={welcome}>
+              <Show when={doc()?.image}>
+                <Media
+                  doc={doc()}
+                  page={page}
+                  zoom={zoom}
+                  zoomLevel={doc()?.zoom}
+                  changed={() => update()}
+                  notify={notify}
+                />
+              </Show>
+              <Show when={doc()?.text != null && doc()?.mode !== "Preview"}>
+                <div
+                  class="editor"
+                  style={{
+                    flex:
+                      doc()?.mode === "Split" ? "0 0 var(--split,50%)" : "1",
+                  }}
+                >
+                  <Show when={state().settings.editor_line_numbers}>
+                    <pre class="numbers">
+                      {doc()
+                        ?.text?.split("\n")
+                        .map((_, i) => i + 1)
+                        .join("\n")}
+                    </pre>
+                  </Show>
+                  <textarea
+                    ref={editor}
+                    aria-label="Source"
+                    spellcheck={false}
+                    wrap={state().settings.editor_word_wrap ? "soft" : "off"}
+                    value={doc()?.text ?? ""}
+                    onInput={(e) => edit(e.currentTarget.value)}
+                    onScroll={(e) => {
+                      const nums = e.target.previousElementSibling;
+                      if (nums) nums.scrollTop = e.target.scrollTop;
+                    }}
+                    onKeyUp={(e) => {
+                      if (s.settings.typewriter_mode && e.key === "Enter")
+                        e.target.scrollTop =
+                          e.target.value
+                            .slice(0, e.target.selectionStart)
+                            .split("\n").length *
+                            23 -
+                          e.target.clientHeight / 2;
+                    }}
+                  />
+                </div>
+              </Show>
+              <Show when={doc()?.mode === "Split"}>
+                <div
+                  class="divider"
+                  onPointerDown={(e) =>
+                    resize(
+                      e,
+                      "--split",
+                      matchMedia("(max-width: 680px)").matches ? "y" : "x",
+                    )
+                  }
+                />
+              </Show>
+              <Show when={doc()?.rows && doc()?.mode !== "Edit"}>
+                <Grid doc={doc()} page={page} />
+              </Show>
+              <Show
+                when={
+                  doc()?.text != null && !doc()?.rows && doc()?.mode !== "Edit"
+                }
+              >
+                <div class="reader">
+                  {doc()?.kind === "Markdown" ? (
+                    <Preview
+                      text={doc()?.text || ""}
+                      path={doc()?.path}
+                      root={state().space.root_dir}
+                      tasks={lines().filter((t) => t.task)}
+                      toggle={toggle}
+                      notify={notify}
+                      openLink={async (text) =>
+                        add(
+                          await call("relative", {
+                            text,
+                            path: current().path,
+                            root: s.space.root_dir,
+                          }),
+                        )
+                      }
+                    />
+                  ) : (
+                    <pre>{doc()?.text}</pre>
+                  )}
+                </div>
+              </Show>
+            </Show>
+          </section>
+          <div class="bottom" hidden={!state().showTerm || state().focus}>
+            <div
+              class="handle"
+              onPointerDown={(e) => resize(e, "--terminal", "y", true)}
+            />
+            <div class="bar">
+              <For each={state().terms}>
+                {(id) => (
+                  <button
+                    aria-pressed={String(state().activeTerm === id)}
+                    onClick={() => {
+                      s.activeTerm = id;
+                      update();
+                    }}
+                  >
+                    {icon(SquareTerminal)} Shell {id}
+                  </button>
+                )}
+              </For>
+              <Button
+                icon={Plus}
+                name="New shell"
+                click={() => terminal(true)}
+              />
+              <Button
+                icon={Columns2}
+                name="Split terminals"
+                click={() => {
+                  s.splitTerms = !s.splitTerms;
+                  if (s.splitTerms && s.terms.length < 2) terminal(true);
+                  update();
+                }}
+              />
+              <div class="grow" />
+              <Button
+                icon={X}
+                name="Close terminal"
+                click={() => closeTerm(s.activeTerm)}
+              />
+            </div>
+            <div class="terminals">
+              <For each={state().terms}>
+                {(id) => (
+                  <div
+                    class="term-slot"
+                    hidden={state().activeTerm !== id && !state().splitTerms}
+                    onPointerDown={() => {
+                      s.activeTerm = id;
+                      update();
+                    }}
+                  >
+                    <Terminal
+                      id={id}
+                      path={doc()?.path}
+                      root={state().space.root_dir}
+                    />
+                  </div>
+                )}
+              </For>
+            </div>
+          </div>
+        </div>
+      </div>
+      <dialog
+        ref={dialog}
+        onCancel={() => setMenu("")}
+        onClick={(e) => {
+          if (e.target === dialog) dismiss();
+        }}
+      >
+        <div class="chooser">
+          <div class="bar">
+            {icon(Search)}
+            <input
+              ref={filter}
+              value={query()}
+              placeholder={menu()}
+              aria-label={menu() || "Filter"}
+              onInput={(e) => {
+                const q = e.target.value;
+                setQuery(q);
+                if (menu() === "Search") {
+                  if (!q) return setResults([]);
+                  call("search", { root: s.space.root_dir, text: q }).then(
+                    (hits) => {
+                      if (query() === q)
+                        setResults(
+                          hits.map((h) =>
+                            option(
+                              h.text,
+                              async () => {
+                                await open(h.path);
+                                jump(h.line - 1);
+                              },
+                              FileText,
+                              fileName(h.path) + " · " + h.line,
+                            ),
+                          ),
+                        );
+                    },
+                  );
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") choose(options()[0]);
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  dialog.querySelector("section button")?.focus();
+                }
+              }}
+            />
+            <kbd>Esc</kbd>
+          </div>
+          <section
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                (e.key === "ArrowDown"
+                  ? e.target.nextElementSibling
+                  : e.target.previousElementSibling || filter
+                )?.focus();
+              }
+            }}
+          >
+            <For
+              each={options()}
+              fallback={
+                <p>
+                  {menu() === "Search" && !query()
+                    ? "Type to search the current folder."
+                    : "No matches"}
+                </p>
+              }
+            >
+              {(o) => (
+                <button onClick={() => choose(o)}>
+                  {icon(o.glyph)}
+                  <span>{o.label}</span>
+                  <kbd>{o.hint}</kbd>
+                </button>
+              )}
+            </For>
+          </section>
+        </div>
+      </dialog>
+      <Show when={notice()}>
+        <output role="status">{notice()}</output>
+      </Show>
+    </main>
+  );
+}
+window.requestQuit = () => {
+  if (!s.tabs.some(dirty) || confirm("Discard unsaved changes and quit?"))
+    call("quit");
+};
+window.addEventListener("keydown", (e) => {
+  if (e.defaultPrevented || e.isComposing || dialog?.open) return;
+  const k = e.key.toLowerCase(),
+    d = current(),
+    ctrl = e.ctrlKey || e.metaKey;
+  const combo =
+    (ctrl ? "c" : "") + (e.shiftKey ? "s" : "") + (e.altKey ? "a" : "") + k;
+  const shortcuts = {
+    cn: () => add(fresh()),
+    ct: () => add(fresh()),
+    co: () => open(),
+    cse: folder,
+    cp: () => popup("Quick open"),
+    cap: () => popup("Commands"),
+    csf: () => (s.space.root_dir ? popup("Search") : folder()),
+    "c,": () => popup("Settings"),
+    cq: window.requestQuit,
+  };
+  if (ctrl && e.shiftKey && e.code === "Backquote") {
+    e.preventDefault();
+    terminal();
+    return;
+  }
+  if (e.target.closest(".terminal")) return;
+  if (d)
+    Object.assign(shortcuts, {
+      cw: () => close(),
+      cs: () => save(),
+      css: () => save(true),
+      ctab: () => activate((s.active + 1) % s.tabs.length),
+      cstab: () => activate((s.active + s.tabs.length - 1) % s.tabs.length),
+      "c+": () => zoom(0.1),
+      "cs+": () => zoom(0.1),
+      "c=": () => zoom(0.1),
+      "c-": () => zoom(-0.1),
+      c0: () => zoom(0),
+      f11: () => {
+        s.focus = !s.focus;
+        update();
+      },
+      escape: () => {
+        s.focus = false;
+        update();
+      },
+    });
+  if (d?.text != null)
+    Object.assign(shortcuts, {
+      ce: () => mode(d.mode === "Edit" ? "Preview" : "Edit"),
+      cb: () => insert("**", "**"),
+      ci: () => insert("_", "_"),
+      csenter: () => {
+        s.focus = true;
+        mode("Edit");
+      },
+      cg: () => {
+        const n = Number(prompt("Line number"));
+        if (n > 0) jump(n - 1);
+      },
+    });
+  if (shortcuts[combo]) {
+    e.preventDefault();
+    shortcuts[combo]();
+  }
+});
+render(() => <App />, document.getElementById("app"));
+start();

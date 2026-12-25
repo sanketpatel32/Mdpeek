@@ -3,6 +3,7 @@
 mod annotation;
 mod app;
 mod completion;
+mod desktop;
 mod document;
 mod drawing;
 mod drawing_agent;
@@ -87,6 +88,13 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    if !std::env::args_os().any(|arg| arg == "--classic") {
+        if let Err(error) = desktop::run() {
+            eprintln!("Cannot initialize the web interface: {error}");
+        } else {
+            return;
+        }
     }
     gpui_kit::application().with_assets(AppAssets).run(|cx| {
         gpui_kit::init(cx);

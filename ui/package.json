@@ -1,0 +1,24 @@
+{
+  "name": "mdpeek-ui",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "vite build"
+  },
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@solidjs/web": "^2.0.6",
+    "dompurify": "^3.5.2",
+    "lucide": "^1.96.0",
+    "marked": "^18.4.4",
+    "solid-js": "^2.0.6"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.29.21",
+    "@solidjs/babel-plugin": "^2.0.5",
+    "@solidjs/vite-plugin": "^3.0.1",
+    "prettier": "^3.10.3",
+    "vite": "^8.4.6",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}

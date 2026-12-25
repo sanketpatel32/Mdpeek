@@ -1,0 +1,484 @@
+//! Local Solid desktop shell. Only paths chosen by the user, loaded from the
+//! session or enumerated by the workspace are accessible through the bridge.
+use crate::{
+    document::{self, DocumentKind},
+    export, history,
+    pdf::PdfDocument,
+    settings,
+    spreadsheet::{Sheet, Workbook},
+    terminal::web::WebTerminal,
+    text_file::{self, TextFormat},
+    workspace,
+};
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use tao::{
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder},
+    window::WindowBuilder,
+};
+use wry::{NewWindowResponse, WebContext, WebViewBuilder};
+
+const HOME: &str = "mdpeek://localhost/";
+const HTML: &[u8] = include_bytes!("../../../ui/dist/index.html");
+
+pub fn run() -> Result<()> {
+    let event_loop = EventLoopBuilder::<String>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let window = WindowBuilder::new()
+        .with_title("MDpeek")
+        .with_inner_size(tao::dpi::LogicalSize::new(1200., 800.))
+        .build(&event_loop)?;
+    let mut context = WebContext::new(Some(settings::config_dir().join("webview")));
+    let builder = WebViewBuilder::new_with_web_context(&mut context)
+        .with_custom_protocol("mdpeek".into(), |_, _| {
+            wry::http::Response::builder()
+                .header("Content-Type", "text/html; charset=utf-8")
+                .body(std::borrow::Cow::Borrowed(HTML))
+                .unwrap()
+        })
+        .with_navigation_handler(|url| matches!(url.as_str(), HOME | "https://mdpeek.localhost/"))
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_ipc_handler(move |req| {
+            let _ = proxy.send_event(req.into_body());
+        })
+        .with_url(HOME);
+    #[cfg(windows)]
+    let builder = {
+        use wry::WebViewBuilderExtWindows;
+        builder
+            .with_https_scheme(true)
+            .with_browser_accelerator_keys(false)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let web = builder.build(&window)?;
+    #[cfg(target_os = "linux")]
+    let web = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        builder.build_gtk(window.default_vbox().context("No GTK container")?)?
+    };
+    let mut app = Desktop::default();
+    let mut tick = Instant::now();
+    event_loop.run(move |event, _, flow| {
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                if !app.dirty {
+                    *flow = ControlFlow::Exit;
+                    return;
+                }
+                let _ = web.evaluate_script("window.requestQuit()");
+            }
+            Event::UserEvent(raw) => {
+                let Ok(msg) = serde_json::from_str::<Value>(&raw) else {
+                    return;
+                };
+                let Some(id) = msg["id"].as_u64() else { return };
+                if msg["op"] == "quit" {
+                    *flow = ControlFlow::Exit;
+                    return;
+                }
+                if msg["op"] == "title" {
+                    let title = msg["title"].as_str().unwrap_or("MDpeek");
+                    window.set_title(title);
+                    app.dirty = msg["dirty"] == true;
+                }
+                let response = match app.request(&msg) {
+                    Ok(data) => json!({"id":id,"data":data}),
+                    Err(err) => json!({"id":id,"error":format!("{err:#}")}),
+                };
+                let _ = web.evaluate_script(&format!("window.reply({response})"));
+            }
+            Event::MainEventsCleared if !app.shells.is_empty() && Instant::now() >= tick => {
+                for (id, shell) in &mut app.shells {
+                    if let Ok(Some(frame)) = shell.frame() {
+                        let _ = web.evaluate_script(&format!("window.frame({id},{frame})"));
+                    }
+                }
+                tick = Instant::now() + Duration::from_millis(16);
+            }
+            _ => {}
+        }
+        *flow = if app.shells.is_empty() {
+            ControlFlow::Wait
+        } else {
+            ControlFlow::WaitUntil(tick)
+        };
+    })
+}
+
+#[derive(Default)]
+struct Desktop {
+    files: HashSet<PathBuf>,
+    roots: HashSet<PathBuf>,
+    originals: HashMap<PathBuf, (String, TextFormat)>,
+    shells: HashMap<u64, WebTerminal>,
+    dirty: bool,
+}
+
+fn png(mut page: crate::pdf::PdfPage) -> Result<String> {
+    use image::ImageEncoder;
+    for pixel in page.bgra.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes).write_image(
+        &page.bgra,
+        page.width.into(),
+        page.height.into(),
+        image::ExtendedColorType::Rgba8,
+    )?;
+    Ok(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+}
+
+impl Desktop {
+    fn read(&mut self, path: PathBuf, index: usize) -> Result<Value> {
+        ensure!(self.files.contains(&path), "Choose the file first");
+        let kind = DocumentKind::from_path(&path);
+        let mut result = json!({"path":path,"name":path.file_name().unwrap_or_default().to_string_lossy(),"kind":format!("{kind:?}"),"index":index});
+        match kind {
+            DocumentKind::Pdf => {
+                let pdf = PdfDocument::open(&path)?;
+                ensure!(index < pdf.page_count(), "Invalid page");
+                result["count"] = json!(pdf.page_count());
+                result["image"] = json!(png(pdf.render_page(index, 1600)?)?);
+            }
+            DocumentKind::Excalidraw => {
+                use excalidraw_render::{
+                    OutputFormat, RenderRequest, Renderer, SceneDocument, Sizing,
+                };
+                let scene = SceneDocument::parse(&crate::drawing::read(&path)?)?;
+                let request = RenderRequest::builder(OutputFormat::Png)
+                    .sizing(Sizing::MaxDimension(1800.))
+                    .padding(32.)
+                    .build()?;
+                let output = Renderer::new().render(&scene, &request)?;
+                result["image"] = json!(format!(
+                    "data:image/png;base64,{}",
+                    STANDARD.encode(output.artifact().bytes())
+                ));
+            }
+            DocumentKind::Image => {
+                result["image"] = json!(image_uri(&path)?);
+            }
+            DocumentKind::Xlsx => {
+                let mut book = Workbook::open(&path)?;
+                ensure!(index < book.names.len(), "Invalid sheet");
+                let sheet = book.sheet(index)?;
+                result["count"] = json!(book.names.len());
+                result["sheet"] = json!(book.names[index]);
+                result["rows"] = json!(sheet.web_rows());
+                result["dimensions"] = json!(sheet.dimensions());
+            }
+            _ => {
+                let (text, format) = text_file::read_text(&path)?;
+                if kind == DocumentKind::Csv {
+                    let sheet = Sheet::delimited(
+                        &text,
+                        if path
+                            .extension()
+                            .is_some_and(|s| s.eq_ignore_ascii_case("tsv"))
+                        {
+                            b'\t'
+                        } else {
+                            b','
+                        },
+                    )?;
+                    result["rows"] = json!(sheet.web_rows());
+                    result["dimensions"] = json!(sheet.dimensions());
+                }
+                result["text"] = json!(text);
+                result["encoding"] =
+                    json!(format!("{} · {}", format.label(), format.line_ending()));
+                self.originals.insert(path, (text, format));
+            }
+        }
+        Ok(result)
+    }
+
+    fn request(&mut self, m: &Value) -> Result<Value> {
+        let op = m["op"].as_str().context("Missing command")?;
+        let path = PathBuf::from(m["path"].as_str().unwrap_or_default());
+        let text = m["text"].as_str().unwrap_or_default();
+        let index = m["index"].as_u64().unwrap_or(0) as usize;
+        let root = m["root"].as_str().map(PathBuf::from);
+        if let Some(dir) = &root {
+            ensure!(self.roots.contains(dir), "Select a workspace first");
+        }
+        match op {
+            "title" => {}
+            "init" => {
+                let mut session = settings::load_session();
+                let args = std::env::args_os()
+                    .skip(1)
+                    .filter_map(|p| std::path::absolute(p).ok())
+                    .collect::<Vec<_>>();
+                if let Some(dir) = args.iter().find(|p| p.is_dir()) {
+                    session.space.root_dir = Some(dir.clone());
+                    session.space.sidebar_visible = true;
+                }
+                for file in args.into_iter().filter(|p| p.is_file()) {
+                    if !session.space.open_paths.contains(&file) {
+                        session.space.open_paths.push(file);
+                    }
+                    session.space.active = session
+                        .space
+                        .open_paths
+                        .iter()
+                        .position(|p| *p == file)
+                        .unwrap_or(0);
+                }
+                for space in std::iter::once(&session.space).chain(&session.other_spaces) {
+                    self.files.extend(space.open_paths.iter().cloned());
+                    self.roots.extend(space.root_dir.clone());
+                }
+                self.files.extend(
+                    session
+                        .recent_paths
+                        .iter()
+                        .chain(&session.pinned_paths)
+                        .cloned(),
+                );
+                let templates=crate::templates::list_templates().into_iter().map(|t|json!({"name":t.name,"text":crate::templates::fill_placeholders(&t.source,&t.name,chrono::Local::now())})).collect::<Vec<_>>();
+                return Ok(
+                    json!({"session":session,"settings":settings::load_settings(),"templates":templates}),
+                );
+            }
+            "session" => {
+                let state: settings::SessionState = serde_json::from_value(m["state"].clone())?;
+                for space in std::iter::once(&state.space).chain(&state.other_spaces) {
+                    ensure!(
+                        space.open_paths.iter().all(|p| self.files.contains(p))
+                            && space
+                                .root_dir
+                                .as_ref()
+                                .is_none_or(|dir| self.roots.contains(dir)),
+                        "Unknown session path"
+                    );
+                }
+                ensure!(
+                    state
+                        .recent_paths
+                        .iter()
+                        .chain(&state.pinned_paths)
+                        .all(|p| self.files.contains(p)),
+                    "Unknown file"
+                );
+                settings::save_session(&state)?;
+            }
+            "settings" => settings::save_settings(&serde_json::from_value(m["settings"].clone())?)?,
+            "folder" => {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    self.roots.insert(dir.clone());
+                    return Ok(json!(dir));
+                }
+            }
+            "files" => {
+                let dir = root.context("No folder")?;
+                let files = workspace::collect_files(&dir, 10000);
+                self.files.extend(files.iter().cloned());
+                return Ok(json!(files));
+            }
+            "search" => {
+                let hits = workspace::search_files(&root.context("No folder")?, text, 200);
+                self.files.extend(hits.iter().map(|h| h.path.clone()));
+                return Ok(json!(
+                    hits.iter()
+                        .map(|h| json!({"path":h.path,"line":h.line,"text":h.text}))
+                        .collect::<Vec<_>>()
+                ));
+            }
+            "open" => {
+                if let Some(file) = rfd::FileDialog::new().pick_file() {
+                    self.files.insert(file.clone());
+                    return self.read(file, 0);
+                }
+            }
+            "read" => return self.read(path, index),
+            "relative" => {
+                ensure!(self.files.contains(&path), "Unknown document");
+                let parent = path.parent().context("Missing parent")?;
+                let base = root
+                    .as_deref()
+                    .filter(|r| path.starts_with(r))
+                    .unwrap_or(parent);
+                ensure!(
+                    Path::new(text).is_relative() && !text.contains(':'),
+                    "Local links only"
+                );
+                let file = parent.join(text).canonicalize()?;
+                ensure!(
+                    file.starts_with(base.canonicalize()?) && file.is_file(),
+                    "Link outside workspace"
+                );
+                if m["image"] == true {
+                    return Ok(json!(image_uri(&file)?));
+                }
+                self.files.insert(file.clone());
+                return self.read(file, 0);
+            }
+            "save" => {
+                let format = self.originals.get(&path).map(|p| p.1).unwrap_or_default();
+                let dest = if m["as"] == true || path.as_os_str().is_empty() {
+                    let Some(dest) = rfd::FileDialog::new()
+                        .set_file_name(m["name"].as_str().unwrap_or("Untitled.md"))
+                        .save_file()
+                    else {
+                        return Ok(Value::Null);
+                    };
+                    dest
+                } else {
+                    let original = self
+                        .originals
+                        .get(&path)
+                        .context("Open the document before saving")?;
+                    ensure!(
+                        &text_file::read_text(&path)? == original,
+                        "File changed on disk. Reload or use Save As."
+                    );
+                    path
+                };
+                ensure!(
+                    DocumentKind::from_path(&dest).is_text_editable(),
+                    "Choose a text file"
+                );
+                ensure!(
+                    text.len() <= text_file::MAX_TEXT_BYTES as usize,
+                    "File too large"
+                );
+                if dest.is_file()
+                    && settings::load_settings().version_history
+                    && DocumentKind::from_path(&dest) == DocumentKind::Markdown
+                {
+                    history::record_previous_version(&dest, text, false)?;
+                }
+                workspace::write_file_atomically(&dest, format.encode(text))?;
+                self.files.insert(dest.clone());
+                return self.read(dest, 0);
+            }
+            "history" => {
+                ensure!(self.files.contains(&path), "Unknown file");
+                let versions = history::list_versions(&path);
+                if m["index"].is_number() {
+                    return Ok(json!(history::read_version(
+                        versions.get(index).context("Unknown version")?
+                    )?));
+                }
+                return Ok(json!(
+                    versions
+                        .iter()
+                        .map(history::version_label)
+                        .collect::<Vec<_>>()
+                ));
+            }
+            "json" => {
+                document::validate_json(text)?;
+                return Ok(json!(document::rewrite_json(text, m["compact"] == true)?));
+            }
+            "links" => {
+                ensure!(self.files.contains(&path), "Save the document first");
+                let broken = crate::links::broken_links(
+                    text,
+                    path.parent().context("No parent")?,
+                    root.as_deref(),
+                );
+                return Ok(json!(
+                    broken
+                        .iter()
+                        .map(|b| format!("Line {} · {}", b.line, b.target))
+                        .collect::<Vec<_>>()
+                ));
+            }
+            "annotate" => {
+                ensure!(self.files.contains(&path), "Unknown PDF");
+                if let Some(dest) = rfd::FileDialog::new()
+                    .set_file_name("Annotated.pdf")
+                    .save_file()
+                {
+                    let marks = serde_json::from_value(m["marks"].clone())?;
+                    PdfDocument::open(&path)?.save_copy(&dest, &marks)?;
+                    return Ok(json!(true));
+                }
+            }
+            "export" => {
+                let kind = m["format"].as_str().context("Choose format")?;
+                let name = m["name"].as_str().unwrap_or("Document");
+                let bytes = match kind {
+                    "pdf" => export::markdown_to_pdf(name, text),
+                    "html" => export::markdown_to_html_document(name, text).into_bytes(),
+                    "txt" => export::markdown_to_plain_text(text).into_bytes(),
+                    _ => bail!("Invalid format"),
+                };
+                if let Some(dest) = rfd::FileDialog::new()
+                    .set_file_name(format!("{name}.{kind}"))
+                    .save_file()
+                {
+                    workspace::write_file_atomically(&dest, bytes)?;
+                }
+            }
+            "shell" => {
+                let id = m["shell"].as_u64().context("Missing terminal")?;
+                match m["action"].as_str() {
+                    Some("open") => {
+                        ensure!(self.shells.len() < 32, "Too many terminals");
+                        let cwd = root
+                            .or_else(|| {
+                                path.parent()
+                                    .filter(|_| self.files.contains(&path))
+                                    .map(Path::to_owned)
+                            })
+                            .or_else(std::env::home_dir)
+                            .context("No working directory")?;
+                        self.shells.insert(id, WebTerminal::start(cwd, m)?);
+                    }
+                    Some("close") => {
+                        self.shells.remove(&id);
+                    }
+                    Some(action) => {
+                        let mut args = m.clone();
+                        args["op"] = json!(action);
+                        return self
+                            .shells
+                            .get_mut(&id)
+                            .context("Terminal is closed")?
+                            .command(&args);
+                    }
+                    _ => bail!("Invalid terminal action"),
+                }
+            }
+            _ => bail!("Unknown command"),
+        }
+        Ok(Value::Null)
+    }
+}
+
+fn image_uri(path: &Path) -> Result<String> {
+    ensure!(
+        DocumentKind::from_path(path) == DocumentKind::Image
+            && path.metadata()?.len() <= 64 * 1024 * 1024,
+        "Unsupported image or larger than 64 MiB"
+    );
+    let ext = path
+        .extension()
+        .and_then(|x| x.to_str())
+        .unwrap_or_default()
+        .to_lowercase();
+    let media = match ext.as_str() {
+        "jpg" => "jpeg",
+        "svg" => "svg+xml",
+        other => other,
+    };
+    Ok(format!(
+        "data:image/{media};base64,{}",
+        STANDARD.encode(std::fs::read(path)?)
+    ))
+}

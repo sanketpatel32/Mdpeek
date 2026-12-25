@@ -1,4 +1,5 @@
 mod shell;
+pub(crate) mod web;
 
 use std::{
     cell::RefCell,

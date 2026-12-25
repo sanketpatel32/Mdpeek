@@ -73,12 +73,14 @@ MDpeek renders one page at a time and frees the page image when you switch tabs.
 
 ## Build and run
 
-Use stable Rust with `rustfmt` and `clippy`. On Debian or Ubuntu, install the same system libraries as CI.
+Use stable Rust with `rustfmt` and `clippy`, Node.js 24 and the [platform prerequisites](CONTRIBUTING.md). Build the bundled Solid 2 interface first. On Debian or Ubuntu, install the same system libraries as CI.
 
 ```bash
 rustup component add rustfmt clippy
 sudo apt-get update
-sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libxkbcommon-dev libfontconfig-dev
+sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libxkbcommon-dev libfontconfig-dev libwebkit2gtk-4.1-dev libgtk-3-dev
+npm --prefix ui ci
+npm --prefix ui run build
 ```
 
 ```bash
