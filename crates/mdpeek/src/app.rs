@@ -4304,8 +4304,9 @@ impl Mdpeek {
             .flex_none()
             .gap_1()
             .px_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .when(active.is_some() || self.space.sidebar_visible, |bar| {
+                bar.border_b_1().border_color(cx.theme().border)
+            })
             .bg(cx.theme().background)
             .text_color(cx.theme().muted_foreground)
             .child(
@@ -5001,90 +5002,64 @@ impl Mdpeek {
             .take(8)
             .collect();
         let muted = cx.theme().muted_foreground;
-        let stacked = width < px(680.);
-        let shortcut = |keys: &'static str| {
-            div()
-                .flex_1()
-                .text_right()
-                .text_xs()
-                .text_color(muted)
-                .child(keys)
+        let narrow = width < px(600.);
+        let compact = width < px(400.);
+        let show_shortcuts = !compact && (narrow || width >= px(720.));
+        let action = |icon: IconName, title: &'static str, keys: &'static str| {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .child(Icon::new(icon).small().flex_none())
+                .child(div().flex_1().min_w_0().text_left().truncate().child(title))
+                .when(show_shortcuts, |row| {
+                    row.child(div().text_xs().flex_none().child(keys))
+                })
         };
-        let actions = v_flex()
-            .gap_1()
-            .when(stacked, |menu| menu.w_full())
-            .when(!stacked, |menu| menu.w(px(208.)).flex_none())
-            .child(
-                Button::new("welcome-open")
-                    .outline()
-                    .w_full()
-                    .h_10()
-                    .justify_start()
-                    .icon(IconName::FolderOpen)
-                    .label("Open file")
-                    .when(width >= px(360.), |button| button.child(shortcut("Ctrl+O")))
-                    .tooltip("Open file (Ctrl+O)")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_file_action(window, cx))),
-            )
+        let actions = h_flex()
+            .w_full()
+            .gap_2()
+            .when(narrow, |row| row.flex_col())
             .child(
                 Button::new("welcome-new")
-                    .ghost()
-                    .w_full()
-                    .h_9()
-                    .justify_start()
-                    .icon(IconName::Plus)
-                    .label("New note")
-                    .when(width >= px(360.), |button| button.child(shortcut("Ctrl+N")))
+                    .primary()
+                    .when(narrow, |button| button.w_full())
+                    .when(!narrow, |button| button.flex_1().min_w_0())
+                    .h_11()
+                    .accessibility_label("New note")
                     .tooltip("New note (Ctrl+N)")
+                    .child(action(IconName::Plus, "New note", "Ctrl+N"))
                     .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
             )
             .child(
+                Button::new("welcome-open")
+                    .outline()
+                    .when(narrow, |button| button.w_full())
+                    .when(!narrow, |button| button.flex_1().min_w_0())
+                    .h_11()
+                    .accessibility_label("Open file")
+                    .tooltip("Open file (Ctrl+O)")
+                    .child(action(IconName::FileText, "Open file", "Ctrl+O"))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_file_action(window, cx))),
+            )
+            .child(
                 Button::new("welcome-folder")
-                    .ghost()
-                    .w_full()
-                    .h_9()
-                    .justify_start()
-                    .icon(IconName::Folder)
-                    .label("Open folder")
-                    .when(width >= px(360.), |button| {
-                        button.child(shortcut("Ctrl+Shift+E"))
-                    })
+                    .outline()
+                    .when(narrow, |button| button.w_full())
+                    .when(!narrow, |button| button.flex_1().min_w_0())
+                    .h_11()
+                    .accessibility_label("Open folder")
                     .tooltip("Open folder (Ctrl+Shift+E)")
+                    .child(action(IconName::FolderOpen, "Open folder", "Ctrl+Shift+E"))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.open_folder_action(window, cx)),
                     ),
-            )
-            .child(
-                Button::new("welcome-template")
-                    .ghost()
-                    .w_full()
-                    .h_9()
-                    .justify_start()
-                    .icon(IconName::FileText)
-                    .label("From template")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_template_picker(window, cx)),
-                    ),
-            )
-            .child(
-                Button::new("welcome-drawing")
-                    .ghost()
-                    .w_full()
-                    .h_9()
-                    .justify_start()
-                    .icon(gpui_kit::assets::IconName::Shapes)
-                    .label("New Excalidraw")
-                    .on_click(cx.listener(|this, _, window, cx| this.new_drawing(window, cx))),
             );
         let files = v_flex()
-            .min_w_0()
-            .when(stacked, |section| section.w_full())
-            .when(!stacked, |section| section.flex_1())
-            .gap_1()
+            .w_full()
             .child(
                 h_flex()
                     .justify_between()
-                    .px_2()
                     .h_10()
                     .border_b_1()
                     .border_color(cx.theme().border)
@@ -5098,10 +5073,11 @@ impl Mdpeek {
                         Button::new("welcome-quick-open")
                             .ghost()
                             .small()
+                            .text_color(muted)
                             .icon(IconName::Search)
                             .accessibility_label("Quick open")
                             .tooltip("Quick open (Ctrl+P)")
-                            .when(width >= px(360.), |button| button.label("Quick open"))
+                            .when(!compact, |button| button.label("Quick open"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_quick_open(window, cx)),
                             ),
@@ -5109,26 +5085,11 @@ impl Mdpeek {
             )
             .when(recent.is_empty(), |section| {
                 section.child(
-                    v_flex()
-                        .px_2()
+                    div()
                         .py_4()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(muted)
-                                .child("Files you open will appear here."),
-                        )
-                        .child(
-                            Button::new("welcome-commands")
-                                .outline()
-                                .small()
-                                .label("Explore commands")
-                                .tooltip("Command palette (Ctrl+Alt+P)")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_command_palette(window, cx)
-                                })),
-                        ),
+                        .text_sm()
+                        .text_color(muted)
+                        .child("Your recently opened files will appear here."),
                 )
             })
             .children(recent.into_iter().enumerate().map(|(index, path)| {
@@ -5139,82 +5100,129 @@ impl Mdpeek {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
+                let full_path = path.display().to_string();
                 Button::new(("recent-file", index))
                     .ghost()
                     .w_full()
-                    .h(px(52.))
-                    .tooltip(path.display().to_string())
+                    .h(if compact { px(56.) } else { px(46.) })
                     .px_2()
-                    .accessibility_label(path.display().to_string())
+                    .tooltip(full_path.clone())
+                    .accessibility_label(full_path)
                     .child(
                         h_flex()
                             .w_full()
                             .min_w_0()
                             .gap_3()
                             .child(
-                                h_flex()
-                                    .size_8()
+                                Icon::new(IconName::FileText)
+                                    .small()
                                     .flex_none()
-                                    .justify_center()
-                                    .rounded(cx.theme().radius)
-                                    .bg(cx.theme().muted)
-                                    .text_color(muted)
-                                    .child(Icon::new(IconName::FileText).small()),
+                                    .text_color(muted),
                             )
                             .child(
-                                v_flex()
+                                h_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .gap_0p5()
                                     .text_left()
+                                    .when(compact, |row| row.flex_col().items_start())
+                                    .when(!compact, |row| row.gap_4())
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .truncate()
-                                            .text_sm()
+                                            .when(!compact, |name| name.flex_1())
+                                            .when(compact, |name| name.w_full())
+                                            .text_size(px(15.))
                                             .font_weight(FontWeight::MEDIUM)
                                             .child(title),
                                     )
                                     .child(
-                                        div().truncate().text_xs().text_color(muted).child(parent),
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .when(!compact, |folder| folder.max_w(relative(0.38)))
+                                            .when(compact, |folder| folder.w_full())
+                                            .text_sm()
+                                            .text_color(muted)
+                                            .child(parent),
                                     ),
                             ),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_path(path.clone(), window, cx);
+                        this.open_path(path.clone(), window, cx)
                     }))
             }));
+        let more = h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap_2()
+            .pt_3()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                Button::new("welcome-template")
+                    .ghost()
+                    .small()
+                    .text_color(muted)
+                    .icon(IconName::FileText)
+                    .label("From template")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_template_picker(window, cx)),
+                    ),
+            )
+            .child(
+                Button::new("welcome-drawing")
+                    .ghost()
+                    .small()
+                    .text_color(muted)
+                    .icon(gpui_kit::assets::IconName::Shapes)
+                    .label("New Excalidraw")
+                    .on_click(cx.listener(|this, _, window, cx| this.new_drawing(window, cx))),
+            )
+            .child(
+                Button::new("welcome-commands")
+                    .ghost()
+                    .small()
+                    .text_color(muted)
+                    .label("Commands")
+                    .tooltip("Command palette (Ctrl+Alt+P)")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_command_palette(window, cx)),
+                    ),
+            );
         div()
             .id("welcome")
             .size_full()
             .overflow_y_scrollbar()
-            .px(if stacked { px(16.) } else { px(32.) })
-            .py(if stacked { px(24.) } else { px(64.) })
             .child(
                 v_flex()
-                    .mx_auto()
                     .w_full()
-                    .max_w(px(800.))
-                    .gap_6()
+                    .min_h_full()
+                    .justify_center()
+                    .px(if narrow { px(16.) } else { px(36.) })
+                    .py_6()
                     .child(
-                        h_flex()
-                            .gap_3()
-                            .child(img(LOGO.clone()).size(px(38.)).flex_none())
-                            .child(
-                                div()
-                                    .text_size(px(28.))
-                                    .line_height(relative(1.2))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("MDpeek"),
-                            ),
-                    )
-                    .child(
-                        h_flex()
+                        v_flex()
+                            .mx_auto()
                             .w_full()
-                            .items_start()
+                            .max_w(px(680.))
+                            .flex_none()
                             .gap_6()
-                            .when(stacked, |layout| layout.flex_col())
+                            .child(
+                                h_flex()
+                                    .gap_3()
+                                    .child(img(LOGO.clone()).size(px(40.)).flex_none())
+                                    .child(
+                                        div()
+                                            .text_size(px(30.))
+                                            .line_height(relative(1.2))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("MDpeek"),
+                                    ),
+                            )
                             .child(actions)
-                            .child(files),
+                            .child(files)
+                            .child(more),
                     ),
             )
     }
