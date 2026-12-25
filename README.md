@@ -6,7 +6,7 @@
 
 **Read, write and review Markdown in native desktop windows.**
 
-[Website](https://sanketpatel32.github.io/Mdpeek/) · [Download for Windows](https://github.com/sanketpatel32/Mdpeek/releases/download/v4.4.0/mdpeek-4.4.0-setup.exe) · [Portable Windows, Linux and Intel Mac](https://github.com/sanketpatel32/Mdpeek/releases/latest) · [Keyboard shortcuts](#keyboard-shortcuts)
+[Website](https://sanketpatel32.github.io/Mdpeek/) · [Download for Windows](https://github.com/sanketpatel32/Mdpeek/releases/download/v4.5.0/mdpeek-4.5.0-setup.exe) · [Portable Windows, Linux and Intel Mac](https://github.com/sanketpatel32/Mdpeek/releases/latest) · [Keyboard shortcuts](#keyboard-shortcuts)
 
 </div>
 
@@ -14,14 +14,14 @@
 
 ## Make room for the document
 
-The development build opens Markdown in a centered 820 px column on a fresh install. Existing page width choices are preserved. The current view in the top bar opens a menu with **Edit**, **Split** and **Preview**. Use **Aa** for formatting, or **…** for file and workspace actions. Drag the divider in Split to give either side more space. The panes stack when the window gets narrow.
+MDpeek opens Markdown in a centered 820 px column on a fresh install. Existing page width choices are preserved. The current view in the top bar opens a menu with **Edit**, **Split** and **Preview**. Use **Aa** for formatting, or **…** for file and workspace actions. Drag the divider in Split to give either side more space. The panes stack when the window gets narrow.
 
 - Open the view menu and choose **Full**, **Standard** (820 px) and **Wide** (1020 px). MDpeek remembers your choice. Choose Full to use the available width.
 - Pin a file from **…** or its tab menu to keep it above the folder tree, even after closing the tab. Hover a pin to distinguish files with the same name.
-- Use **F11** to read or **Ctrl+Shift+Enter** to write with the header hidden. In the development build, Focus opens the editor even from Preview. Press **Esc** to return to your previous layout.
+- Use **F11** to read or **Ctrl+Shift+Enter** to write with the header hidden. Focus opens the editor even from Preview. Press **Esc** to return to your previous layout.
 - Type `/` on a new Markdown line, then narrow the menu with a word like `table` or `task`. Press Enter to insert the block.
 - Pick an item under **Open tasks** to jump to its line. Tick it in Preview to update the Markdown and remove it from the list. Nested tasks count, examples inside code fences stay out.
-- In the development build, select the sidebar progress count to review completed tasks. Select it again to return to the outline. The copy button puts open task titles on the clipboard as a flat Markdown checklist.
+- Select the sidebar progress count to review completed tasks. Select it again to return to the outline. The copy button puts open task titles on the clipboard as a flat Markdown checklist.
 
 [Full-width preview](.github/assets/mdpeek-preview.png) · [Narrow window](.github/assets/mdpeek-narrow.png) · [Release notes](CHANGELOG.md)
 
