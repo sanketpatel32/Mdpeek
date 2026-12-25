@@ -139,7 +139,7 @@ impl Default for AppSettings {
             auto_update: true,
             typewriter_mode: false,
             version_history: true,
-            page_width: PageWidth::Full,
+            page_width: PageWidth::Standard,
         }
     }
 }
@@ -220,7 +220,7 @@ mod tests {
         assert!(settings.auto_update);
         assert!(!settings.typewriter_mode);
         assert!(settings.version_history);
-        assert_eq!(settings.page_width, PageWidth::Full);
+        assert_eq!(settings.page_width, PageWidth::Standard);
     }
 
     #[test]

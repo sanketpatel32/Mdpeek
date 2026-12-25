@@ -4230,7 +4230,7 @@ impl Mdpeek {
     }
 
     fn render_header(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
-        let show_spaces = width >= px(560.) || self.space.sidebar_visible;
+        let show_spaces = width >= px(560.);
         let active = self.active_document();
         let markdown = active
             .as_ref()
@@ -4256,7 +4256,7 @@ impl Mdpeek {
             .map(|update| update.version.clone());
         h_flex()
             .w_full()
-            .h_11()
+            .h_10()
             .flex_none()
             .gap_1()
             .px_2()
@@ -4366,9 +4366,6 @@ impl Mdpeek {
                 .small()
                 .when(compact, |button| button.xsmall())
                 .icon(IconName::Close)
-                .when(index == self.space.active, |button| {
-                    button.text_color(cx.theme().primary_foreground)
-                })
                 .accessibility_label(format!("Close {title}"))
                 .tooltip(format!("Close {title}"))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -4379,9 +4376,6 @@ impl Mdpeek {
                 .ps(px(8.), cx)
                 .pe(px(2.), cx)
                 .gap_1()
-                .when(!compact && !dirty, |tab| {
-                    tab.prefix(Icon::new(IconName::FileText).small())
-                })
                 .when(dirty, |tab| {
                     tab.prefix(
                         div()
@@ -4402,7 +4396,6 @@ impl Mdpeek {
         let tabs = TabBar::new("documents")
             .w_full()
             .min_w_0()
-            .pill()
             .small()
             .menu(count > 1)
             .max_width(tab_width)
@@ -4940,26 +4933,194 @@ impl Mdpeek {
             .take(8)
             .collect();
         let muted = cx.theme().muted_foreground;
-        let icon_bg = cx.theme().muted;
+        let stacked = width < px(680.);
+        let actions = v_flex()
+            .gap_1()
+            .when(stacked, |menu| menu.w_full())
+            .when(!stacked, |menu| menu.w(px(220.)).flex_none())
+            .child(
+                Button::new("welcome-open")
+                    .primary()
+                    .w_full()
+                    .h_10()
+                    .justify_start()
+                    .icon(IconName::FolderOpen)
+                    .label("Open file")
+                    .tooltip("Open file (Ctrl+O)")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_file_action(window, cx))),
+            )
+            .child(
+                Button::new("welcome-new")
+                    .ghost()
+                    .w_full()
+                    .h_9()
+                    .justify_start()
+                    .icon(IconName::Plus)
+                    .label("New note")
+                    .tooltip("New note (Ctrl+N)")
+                    .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
+            )
+            .child(
+                Button::new("welcome-folder")
+                    .ghost()
+                    .w_full()
+                    .h_9()
+                    .justify_start()
+                    .icon(IconName::Folder)
+                    .label("Open folder")
+                    .tooltip("Open folder (Ctrl+Shift+E)")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_folder_action(window, cx)),
+                    ),
+            )
+            .child(
+                Button::new("welcome-template")
+                    .ghost()
+                    .w_full()
+                    .h_9()
+                    .justify_start()
+                    .icon(IconName::FileText)
+                    .label("From template")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_template_picker(window, cx)),
+                    ),
+            )
+            .child(
+                Button::new("welcome-drawing")
+                    .ghost()
+                    .w_full()
+                    .h_9()
+                    .justify_start()
+                    .icon(gpui_kit::assets::IconName::Shapes)
+                    .label("New Excalidraw")
+                    .on_click(cx.listener(|this, _, window, cx| this.new_drawing(window, cx))),
+            );
+        let files = v_flex()
+            .min_w_0()
+            .when(stacked, |section| section.w_full())
+            .when(!stacked, |section| section.flex_1())
+            .gap_1()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .px_2()
+                    .h_10()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Recent files"),
+                    )
+                    .child(
+                        Button::new("welcome-quick-open")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Search)
+                            .accessibility_label("Quick open")
+                            .tooltip("Quick open (Ctrl+P)")
+                            .when(width >= px(360.), |button| button.label("Quick open"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_quick_open(window, cx)),
+                            ),
+                    ),
+            )
+            .when(recent.is_empty(), |section| {
+                section.child(
+                    v_flex()
+                        .px_2()
+                        .py_4()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(muted)
+                                .child("Files you open will appear here."),
+                        )
+                        .child(
+                            Button::new("welcome-commands")
+                                .outline()
+                                .small()
+                                .label("Explore commands")
+                                .tooltip("Command palette (Ctrl+Alt+P)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_command_palette(window, cx)
+                                })),
+                        ),
+                )
+            })
+            .children(recent.into_iter().enumerate().map(|(index, path)| {
+                let path = path.clone();
+                let parent = self.recent_parent_label(&path);
+                let title = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                Button::new(("recent-file", index))
+                    .ghost()
+                    .w_full()
+                    .h(px(52.))
+                    .tooltip(path.display().to_string())
+                    .px_2()
+                    .accessibility_label(format!("{title}, {parent}"))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap_3()
+                            .child(
+                                h_flex()
+                                    .size_8()
+                                    .flex_none()
+                                    .justify_center()
+                                    .rounded(cx.theme().radius)
+                                    .bg(cx.theme().muted)
+                                    .text_color(muted)
+                                    .child(Icon::new(IconName::FileText).small()),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .text_left()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div().truncate().text_xs().text_color(muted).child(parent),
+                                    ),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_path(path.clone(), window, cx);
+                    }))
+            }));
         div()
             .id("welcome")
             .size_full()
             .overflow_y_scrollbar()
-            .px(if width < px(560.) { px(16.) } else { px(32.) })
-            .py(if width < px(560.) { px(36.) } else { px(92.) })
+            .px(if stacked { px(16.) } else { px(32.) })
+            .py(if stacked { px(24.) } else { px(64.) })
             .child(
                 v_flex()
                     .mx_auto()
                     .w_full()
-                    .max_w(px(680.))
+                    .max_w(px(800.))
                     .gap_6()
                     .child(
                         h_flex()
                             .gap_3()
-                            .child(img(LOGO.clone()).size(px(42.)).flex_none())
+                            .child(img(LOGO.clone()).size(px(38.)).flex_none())
                             .child(
                                 div()
-                                    .text_size(if width < px(560.) { px(24.) } else { px(32.) })
+                                    .text_size(px(28.))
                                     .line_height(relative(1.2))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("MDpeek"),
@@ -4967,135 +5128,12 @@ impl Mdpeek {
                     )
                     .child(
                         h_flex()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(
-                                Button::new("welcome-open")
-                                    .primary()
-                                    .h_9()
-                                    .icon(IconName::FolderOpen)
-                                    .label("Open file")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_file_action(window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("welcome-new")
-                                    .outline()
-                                    .h_9()
-                                    .icon(IconName::Plus)
-                                    .label("New note")
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.new_tab(window, cx)),
-                                    ),
-                            )
-                            .child(
-                                Button::new("welcome-drawing")
-                                    .outline()
-                                    .h_9()
-                                    .icon(gpui_kit::assets::IconName::Shapes)
-                                    .label("New Excalidraw")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.new_drawing(window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("welcome-folder")
-                                    .outline()
-                                    .h_9()
-                                    .icon(IconName::Folder)
-                                    .label("Open folder")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_folder_action(window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("welcome-template")
-                                    .ghost()
-                                    .h_9()
-                                    .label("From template")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_template_picker(window, cx)
-                                    })),
-                            ),
-                    )
-                    .child(
-                        v_flex()
                             .w_full()
-                            .mt_2()
-                            .pt_4()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Recent files"),
-                            )
-                            .when(recent.is_empty(), |section| {
-                                section.child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(muted)
-                                        .child("Files you open will appear here."),
-                                )
-                            })
-                            .children(recent.into_iter().enumerate().map(|(index, path)| {
-                                let path = path.clone();
-                                let parent = self.recent_parent_label(&path);
-                                let title = path
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into_owned();
-                                Button::new(("recent-file", index))
-                                    .ghost()
-                                    .w_full()
-                                    .h(px(56.))
-                                    .px_2()
-                                    .accessibility_label(format!("{title}, {parent}"))
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .min_w_0()
-                                            .gap_3()
-                                            .child(
-                                                h_flex()
-                                                    .size_8()
-                                                    .flex_none()
-                                                    .justify_center()
-                                                    .rounded(cx.theme().radius)
-                                                    .bg(icon_bg)
-                                                    .text_color(muted)
-                                                    .child(Icon::new(IconName::FileText).small()),
-                                            )
-                                            .child(
-                                                v_flex()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .gap_0p5()
-                                                    .text_left()
-                                                    .child(
-                                                        div()
-                                                            .truncate()
-                                                            .text_sm()
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .child(title),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .truncate()
-                                                            .text_xs()
-                                                            .text_color(muted)
-                                                            .child(parent),
-                                                    ),
-                                            ),
-                                    )
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_path(path.clone(), window, cx);
-                                    }))
-                            })),
+                            .items_start()
+                            .gap_6()
+                            .when(stacked, |layout| layout.flex_col())
+                            .child(actions)
+                            .child(files),
                     ),
             )
     }

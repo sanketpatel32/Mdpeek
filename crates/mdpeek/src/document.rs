@@ -1440,11 +1440,17 @@ impl DocumentView {
         let background = cx.theme().background;
         let writing = matches!(self.kind, DocumentKind::Markdown | DocumentKind::PlainText);
         let editor_state = self.editor.clone();
+        let font_size = match (writing, compact) {
+            (false, _) => 14.,
+            (true, true) => 15.,
+            (true, false) => 16.,
+        };
         div()
             .size_full()
             .bg(background)
             .when(writing, |view| {
-                view.pt_6().px(if compact { px(8.) } else { px(20.) })
+                view.pt(if compact { px(16.) } else { px(32.) })
+                    .px(if compact { px(12.) } else { px(24.) })
             })
             .when(!writing, |view| view.pt_3().px_1())
             .when(self.kind == DocumentKind::Markdown, |element| {
@@ -1465,8 +1471,8 @@ impl DocumentView {
                     .when(self.kind == DocumentKind::PlainText, |editor| {
                         editor.font_family(cx.theme().font_family.clone())
                     })
-                    .text_size(px(if writing { 15. } else { 14. } * self.zoom))
-                    .line_height(relative(1.55))
+                    .text_size(px(font_size * self.zoom))
+                    .line_height(relative(if writing { 1.65 } else { 1.55 }))
                     .p_0()
                     .border_0()
                     .bg(background)
@@ -1485,7 +1491,7 @@ impl DocumentView {
             .font_weight(FontWeight::SEMIBOLD);
         let cells = StyleRefinement::default().font_family(cx.theme().font_family.clone());
         let markdown = self.kind == DocumentKind::Markdown;
-        let reading_size = px(16.5 * self.zoom);
+        let reading_size = px(if compact { 16. } else { 17. } * self.zoom);
         let mut style = TextViewStyle::default()
             .table(table)
             .table_head(header)
@@ -1496,7 +1502,7 @@ impl DocumentView {
                 .paragraph_gap(rems(0.9))
                 .heading_font_size(|level, body| {
                     let scale = match level {
-                        1 => 1.85,
+                        1 => 1.65,
                         2 => 1.35,
                         3 => 1.18,
                         4 => 1.08,
@@ -1616,11 +1622,11 @@ impl DocumentView {
                 .when(markdown, |view| {
                     view.font_family(cx.theme().font_family.clone())
                         .text_size(reading_size)
-                        .line_height(relative(1.6))
+                        .line_height(relative(1.65))
                 })
                 .w_full()
                 .px(if compact { px(14.) } else { px(28.) })
-                .py(if compact { px(10.) } else { px(24.) })
+                .py(if compact { px(16.) } else { px(32.) })
                 .scrollable(true)
                 .selectable(true)
                 .bg(cx.theme().background)

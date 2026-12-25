@@ -14,9 +14,9 @@
 
 ## Make room for the document
 
-Open a Markdown file and the preview uses the available width. The current view in the top bar opens a menu with **Edit**, **Split** and **Preview**. Use **Aa** for formatting, or **…** for file and workspace actions. Drag the divider in Split to give either side more space. The panes stack when the window gets narrow.
+The development build opens Markdown in a centered 820 px column on a fresh install. Existing page width choices are preserved. The current view in the top bar opens a menu with **Edit**, **Split** and **Preview**. Use **Aa** for formatting, or **…** for file and workspace actions. Drag the divider in Split to give either side more space. The panes stack when the window gets narrow.
 
-- Open the view menu and choose **Full**, **Standard** (820 px) and **Wide** (1020 px). MDpeek remembers your choice. If you saved a narrower width in an earlier version, select Full once.
+- Open the view menu and choose **Full**, **Standard** (820 px) and **Wide** (1020 px). MDpeek remembers your choice. Choose Full to use the available width.
 - Pin a file from **…** or its tab menu to keep it above the folder tree, even after closing the tab. Hover a pin to distinguish files with the same name.
 - Use **F11** to read or **Ctrl+Shift+Enter** to write with the header hidden. Press **Esc** to leave writing focus.
 - Type `/` on a new Markdown line, then narrow the menu with a word like `table` or `task`. Press Enter to insert the block.
