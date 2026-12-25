@@ -164,6 +164,7 @@ pub struct Mdpeek {
     visible_pdf: Option<Entity<crate::pdf_view::PdfView>>,
     visible_drawing: Option<Entity<crate::drawing_view::DrawingView>>,
     pinned_paths: Vec<PathBuf>,
+    welcome_pins: bool,
     recent_paths: Vec<PathBuf>,
     restoring: bool,
     tree_state: Entity<TreeState>,
@@ -461,6 +462,7 @@ impl Mdpeek {
             visible_pdf: None,
             visible_drawing: None,
             pinned_paths: unique_existing_files(session.pinned_paths).collect(),
+            welcome_pins: false,
             recent_paths: recent_files(
                 session
                     .recent_paths
@@ -4995,11 +4997,16 @@ impl Mdpeek {
     }
 
     fn render_empty_state(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
-        let recent: Vec<_> = self
-            .recent_paths
+        let show_pins = self.welcome_pins && !self.pinned_paths.is_empty();
+        let paths = if show_pins {
+            &self.pinned_paths
+        } else {
+            &self.recent_paths
+        };
+        let files_to_show: Vec<_> = paths
             .iter()
             .filter(|path| path.is_file())
-            .take(8)
+            .take(if show_pins { paths.len() } else { 8 })
             .collect();
         let muted = cx.theme().muted_foreground;
         let narrow = width < px(600.);
@@ -5064,10 +5071,38 @@ impl Mdpeek {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Recent files"),
+                        h_flex()
+                            .gap_1()
+                            .when(self.pinned_paths.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("Recent files"),
+                                )
+                            })
+                            .when(!self.pinned_paths.is_empty(), |row| {
+                                row.children([("Recent", false), ("Pinned", true)].into_iter().map(
+                                    |(label, pinned)| {
+                                        Button::new(if pinned {
+                                            "welcome-pinned"
+                                        } else {
+                                            "welcome-recent"
+                                        })
+                                        .ghost()
+                                        .small()
+                                        .label(label)
+                                        .selected(show_pins == pinned)
+                                        .toggled(show_pins == pinned)
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.welcome_pins = pinned;
+                                                cx.notify();
+                                            }),
+                                        )
+                                    },
+                                ))
+                            }),
                     )
                     .child(
                         Button::new("welcome-quick-open")
@@ -5083,16 +5118,20 @@ impl Mdpeek {
                             ),
                     ),
             )
-            .when(recent.is_empty(), |section| {
+            .when(files_to_show.is_empty(), |section| {
                 section.child(
                     div()
                         .py_4()
                         .text_sm()
                         .text_color(muted)
-                        .child("Your recently opened files will appear here."),
+                        .child(if show_pins {
+                            "Pinned files are unavailable."
+                        } else {
+                            "Your recently opened files will appear here."
+                        }),
                 )
             })
-            .children(recent.into_iter().enumerate().map(|(index, path)| {
+            .children(files_to_show.into_iter().enumerate().map(|(index, path)| {
                 let path = path.clone();
                 let parent = self.recent_parent_label(&path);
                 let title = path

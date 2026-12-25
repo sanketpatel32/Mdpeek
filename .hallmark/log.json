@@ -1,5 +1,33 @@
 [
  {
+  "axes": "light/serif/warm",
+  "imagery": "generated landscape and native captures",
+  "waived": [],
+  "photos": [
+   "assets/ferry.webp"
+  ],
+  "hero": "landscape",
+  "signature": "The ferry at dawn becomes the editable note",
+  "entry": "docs/index.html",
+  "mode": "redesign",
+  "nav": "balanced",
+  "depth": "full",
+  "sections": [
+   "crossing",
+   "live note",
+   "views",
+   "shortcuts",
+   "footer"
+  ],
+  "footer": "colophon",
+  "shape": "landscape",
+  "theme": "brand",
+  "prompt": "Make the writing app page visually distinctive",
+  "scope": "page",
+  "fingerprint": "lake/landscape/live-edit/gallery",
+  "date": "2026-12-25"
+ },
+ {
   "sections": [
    "live note",
    "views",

@@ -6,22 +6,24 @@
   <meta name="color-scheme" content="light dark">
   <title>MDpeek | Read, write and review Markdown</title>
   <meta name="description" content="A fast, quiet native Markdown reader and editor built with Rust. Open Markdown, PDFs, JSON, spreadsheets, and Excalidraw scenes locally on Windows, Linux, and Intel Mac.">
-  <meta name="theme-color" content="#fcfcfd" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f4e9df" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#f4e9df" media="(prefers-color-scheme: dark)">
   <meta property="og:title" content="MDpeek">
   <meta property="og:description" content="Read, write and review Markdown in native desktop windows. Built with Rust for Windows, Linux, and Intel Mac.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://sanketpatel32.github.io/Mdpeek/">
-  <meta property="og:image" content="https://sanketpatel32.github.io/Mdpeek/assets/mdpeek-split.webp">
+  <meta property="og:image" content="https://sanketpatel32.github.io/Mdpeek/assets/ferry.webp">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <header>
+    <img class="landscape" src="assets/ferry.webp" alt="" width="2172" height="724" fetchpriority="high">
     <a class="brand" href="./"><img src="assets/logo.svg" width="32" height="32" alt="">MDpeek</a>
     <a class="version" href="https://github.com/sanketpatel32/Mdpeek/releases/tag/v4.4.0">v4.4.0</a>
     <nav aria-label="Resources">
+      <a href="#demo" hidden>Try it</a>
       <a href="#shortcuts">Shortcuts</a>
       <a href="https://github.com/sanketpatel32/Mdpeek/releases">Releases</a>
       <a href="https://github.com/sanketpatel32/Mdpeek">GitHub</a>
@@ -31,8 +33,8 @@
     <section class="intro" aria-label="MDpeek for desktop">
       <div class="copy">
         <div class="headline">
-          <h1>Markdown side by side.</h1>
-          <p class="lead">Write in plain text and preview each change as you type.</p>
+          <h1>Markdown,<br>side by side.</h1>
+          <p class="lead">See your Markdown take shape as you type.</p>
         </div>
         <div class="get">
           <a class="download" href="https://github.com/sanketpatel32/Mdpeek/releases/download/v4.4.0/mdpeek-4.4.0-setup.exe">
@@ -46,22 +48,22 @@
           </div>
         </div>
       </div>
-      <div class="notebook" hidden>
+      <div class="notebook" id="demo" tabindex="-1" hidden>
         <div class="source">
           <div class="page-top">
-            <label for="draft">Edit this Markdown</label>
+            <label for="draft">Markdown</label>
             <button id="reset" type="button">Reset note</button>
           </div>
           <textarea id="draft" spellcheck="false" maxlength="3000" autocomplete="off" aria-describedby="local"># The morning ferry
 
-Meet at **Pier 4** at dawn.
+The lake is still. Meet at **Pier 4**.
 
-> First boat at 6:15.
+> First crossing at 6:15.
 
 - [x] Pack the camera
 - [ ] Pick up the tide chart
 - [ ] Find a window seat</textarea>
-          <span id="local">Try **bold** or *italics*. Edits stay here.</span>
+          <span id="local">Try editing this note. Changes stay here.</span>
         </div>
         <div class="paper">
           <div class="page-top"><span>Live preview</span><span id="count"></span></div>
@@ -94,7 +96,7 @@ Meet at **Pier 4** at dawn.
         </div>
         <div class="stage">
           <a class="split" href="assets/mdpeek-split.webp">
-            <img src="assets/mdpeek-split.webp" alt="Enlarge the Markdown editor and live preview of Atlas field guide" width="1280" height="840" fetchpriority="high">
+            <img src="assets/mdpeek-split.webp" alt="Enlarge the Markdown editor and live preview of Atlas field guide" width="1280" height="840" loading="lazy">
           </a>
           <a class="preview" href="assets/mdpeek-preview.webp">
             <img src="assets/mdpeek-preview.webp" alt="Enlarge the full-page reading view" width="1280" height="840" fetchpriority="low">

@@ -1,11 +1,8 @@
 /* Hallmark · shape: workbench · genre: modern-minimal · theme: brand · redesign: full
- * paper: #fcfcfb · accent: #224dcb · display: Segoe UI · body: Segoe UI · hero: counter · nav: balanced · footer: colophon · signature: a ferry note edited from either side of the page
- * axes: light/system-sans/cool · posture: counter · contrast: checked in sweep · fold: checked in sweep · v2.0.0 */
+ * paper: #fcfcfb · accent: #224dcb · display: Georgia · body: Segoe UI · hero: landscape · nav: balanced · footer: colophon · signature: a ferry note edited from either side of the page
+ * axes: light/serif/warm · posture: counter · contrast: checked in sweep · fold: checked in sweep · v2.0.0 */
 /* Hallmark · pre-emit critique: P4 H5 E4 S4 R5 V4 · weakest: S, made the example note editable from either pane */
-/* Hallmark · hero-review: in-thread · adjusted the source pane to fit at tablet width */
-/* Hallmark · finish-review: in-thread · verified keyboard controls, mobile stacking and reduced motion */
 /* Hallmark · dismissed 3 · the bar is Markdown quote syntax rendered in the live note */
-/* Hallmark · waive 1 · brand typography from PRODUCT.md · MDpeek uses the Windows system face in the app and loads no web fonts. */
 @import url("./tokens.css");
 @import url("./base.css");
 
@@ -16,30 +13,51 @@ header, nav, .brand, .copy, .platforms, .download, .controls, .controls label, d
 }
 a { text-decoration-color: var(--color-rule); text-underline-offset: .25em }
 header, footer { gap: var(--space-md); padding-block: var(--space-lg); flex-wrap: wrap }
-header { border-bottom: 1px solid var(--color-rule) }
+header, .copy { color: var(--deep) }
+header { height: 5rem; position: static }
+.landscape {
+  position: absolute;
+  z-index: -2;
+  inset: 0 0 auto;
+  width: 100%;
+  height: var(--hero-height);
+  object-fit: cover;
+  object-position: 69% center;
+  background: var(--dawn);
+}
+header::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: -1;
+  height: var(--hero-height);
+  background: linear-gradient(to bottom, var(--mist), var(--clear) 24%),
+              linear-gradient(to right, var(--mist), var(--clear) 65%);
+}
+header .version, .copy .platforms { color: var(--deep) }
+header a:focus-visible, .copy a:focus-visible { outline-color: var(--deep) }
+.copy .platforms a { text-decoration-color: currentColor }
 header a, .download { text-decoration: none }
 .brand { gap: var(--space-sm); font-size: 1.375rem; font-weight: 700; letter-spacing: -.04em }
 .version, nav, .platforms, footer, .controls { font-size: var(--text-sm) }
 .version, .platforms, footer, .controls { color: var(--color-muted) }
 nav { margin-inline-start: auto; gap: var(--gap-columns); font-weight: 500 }
-.copy { justify-content: space-between; gap: var(--space-lg); padding-block: var(--space-2xl) }
-h1 { max-width: none; line-height: 1.08 }
-h1::after {
-  content: "";
-  display: inline-block;
-  width: .045em;
-  height: .94em;
-  margin-left: .09em;
-  vertical-align: -.09em;
-  background: var(--color-accent);
+.copy {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: var(--space-lg);
+  min-height: calc(var(--hero-height) - 10rem);
+  padding-block: var(--space-xl);
 }
-.lead { margin-top: var(--space-md); color: var(--color-muted) }
+h1 { max-width: none; line-height: .94 }
+.lead { margin-top: var(--space-lg); color: var(--deep-muted); max-width: 36ch }
 .get { flex: none }
 .download {
   justify-content: center;
   gap: var(--space-sm);
-  background: var(--color-accent);
-  color: var(--color-accent-ink);
+  background: var(--deep);
+  color: var(--snow);
   min-height: 52px;
   padding-inline: var(--space-lg);
   border-radius: var(--radius-input);
@@ -54,6 +72,7 @@ h1::after {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   box-shadow: var(--shadow-card);
   border-radius: var(--radius-card);
+  background: var(--proof);
 }
 .source, .paper {
   display: flex;
@@ -99,8 +118,7 @@ h1::after {
 .source textarea::selection { background: var(--notebook-ink); color: var(--notebook) }
 #local { color: var(--notebook-muted); font-size: var(--text-sm) }
 .paper {
-  border: 1px solid var(--color-rule);
-  border-left: 0;
+  border-left: 1px solid var(--color-rule);
   border-radius: 0 var(--radius-card) var(--radius-card) 0;
   background: var(--proof);
 }
@@ -151,7 +169,7 @@ h1::after {
   .source, .paper { padding: var(--space-md); height: 26rem; gap: var(--space-sm) }
   .source { border-radius: var(--radius-card) var(--radius-card) 0 0 }
   .source textarea { line-height: 1.5 }
-  .paper { border-left: 1px solid var(--color-rule); border-radius: 0 0 var(--radius-card) var(--radius-card) }
+  .paper { border-left: 0; border-top: 1px solid var(--color-rule); border-radius: 0 0 var(--radius-card) var(--radius-card) }
 }
 .controls {
   display: grid;
@@ -250,18 +268,31 @@ dialog button:active { background: var(--color-paper-3) }
 .full-size img { max-width: none }
 .download svg { transition: transform 150ms var(--ease-out) }
 @media (hover: hover) and (pointer: fine) {
-  a:not(.download):hover, .controls label:hover { color: var(--color-accent) }
+  main a:not(.download):hover, footer a:hover, .controls label:hover { color: var(--color-accent) }
   dialog button:hover { color: var(--color-accent) }
+  header a:hover, .copy .platforms a:hover { color: var(--deep); text-decoration: underline }
   .download:hover svg { transform: translateY(2px) }
 }
 a:active { color: var(--color-pressed) }
 .download:active { transform: scale(.97); color: var(--color-accent-ink); background: var(--color-pressed) }
 .controls label:has(:disabled) { background: var(--color-paper-3); color: var(--color-muted); cursor: not-allowed }
 @media (max-width: 56rem) {
-  .copy { flex-direction: column; align-items: start; padding-block: var(--space-xl) }
+  .landscape { object-position: 76% center }
+  header::before { background: linear-gradient(var(--dawn), var(--clear) 24%), linear-gradient(to right, var(--dawn), var(--mist) 30%, var(--clear) 72%) }
+  .lead { max-width: 27ch }
+  .copy .platforms { font-weight: 500 }
   .controls { gap: var(--space-sm); display: flex; justify-content: center }
   .filename, .enlarge { display: none }
   #shortcuts { grid-template-columns: minmax(0, 1fr) }
+}
+@media (max-width: 47rem) {
+  :root { --hero-height: 43rem; --text-display: clamp(3.3rem, 12vw, 4rem) }
+  .landscape { height: 22rem; top: calc(var(--hero-height) - 22rem); object-position: 84% center }
+  header::before { background: linear-gradient(var(--dawn) 57%, var(--clear) 76%) }
+  header { height: auto }
+  .copy { justify-content: flex-start; padding-top: var(--space-lg); min-height: calc(var(--hero-height) - 8.5rem); gap: var(--space-md) }
+  .lead { margin-top: var(--space-md); max-width: 33ch }
+  nav { gap: var(--space-md) }
 }
 @media (max-width: 34rem) {
   header { padding-block: var(--space-md) }
@@ -281,6 +312,7 @@ a:active { color: var(--color-pressed) }
   .track::before, .stage a, .download, .download svg, .controls label::after { transition: none }
 }
 @media (forced-colors: active) {
+  .landscape { display: none }
   .download { border: 1px solid }
   .controls label:has(:checked) { text-decoration: underline }
 }

@@ -75,3 +75,4 @@ document.querySelector('#reset').addEventListener('click', () => {
 });
 renderNote();
 notebook.hidden = false;
+document.querySelector('a[href="#demo"]').hidden = false;
