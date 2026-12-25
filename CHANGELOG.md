@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.5.0] - 2026-12-26
+
+- Start a note, open a folder, or switch between recent and pinned files from the redesigned welcome screen.
+- See checklist progress in the sidebar, jump to completed tasks, and copy the remaining tasks as a Markdown checklist.
+- Enter writing focus from Preview with Ctrl+Shift+Enter. Escape restores the previous layout, even after switching between reading and writing.
+- Enjoy simpler tabs, more space between lines, and a centered 820 px column on fresh installs. Saved width preferences are preserved.
+
 ## [4.4.0] - 2026-12-20
 
 - Add **Task Inbox** and **Find Backlinks** commands to scan the workspace off the UI thread (including open unsaved Markdown buffers) and jump directly to unchecked tasks or incoming local/wiki/reference links.

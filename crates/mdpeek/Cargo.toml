@@ -1,6 +1,6 @@
 [package]
 name = "mdpeek"
-version = "4.4.0"
+version = "4.5.0"
 description = "A quiet, fast native Markdown reader and editor"
 edition.workspace = true
 license.workspace = true
