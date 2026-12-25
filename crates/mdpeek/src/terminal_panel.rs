@@ -63,6 +63,14 @@ impl TerminalTab {
     }
 }
 
+impl TerminalLayout {
+    pub(crate) fn directories(&self) -> impl Iterator<Item = &PathBuf> {
+        self.tabs.iter().flat_map(|tab| {
+            std::iter::once(&tab.cwd).chain(tab.split.as_ref().map(|split| &split.cwd))
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct TerminalPanel {
     pub visible: bool,

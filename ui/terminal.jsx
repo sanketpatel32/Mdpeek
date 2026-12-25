@@ -55,7 +55,13 @@ export function Terminal(props) {
     canvas.height = el.clientHeight * 2;
     if (!started) {
       started = true;
-      send("open", { cols, rows, path: props.path, root: props.root });
+      send("open", {
+        cols,
+        rows,
+        cwd: props.cwd,
+        path: props.path,
+        root: props.root,
+      });
       input.focus();
     } else send("resize", { cols, rows });
     if (current) renderer?.terminal(current);
@@ -64,6 +70,7 @@ export function Terminal(props) {
     if (disposed) return;
     panes.set(id, (f) => {
       current = f;
+      props.onDirectory(id, f.cwd);
       setStatus(f.exited ? "Shell exited" : "");
       renderer?.terminal(f);
       input.style.left = (f.cursor?.[0] || 0) * 8 + "px";

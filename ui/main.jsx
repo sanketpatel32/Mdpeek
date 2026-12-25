@@ -40,6 +40,32 @@ const icon = (data, size = 16) =>
 const fileName = (path) => path?.split(/[\\/]/).pop();
 let count = 0;
 const closedTabs = [];
+const directories = new Map();
+function shellLocation(id, cwd) {
+  if (!cwd || directories.get(id) === cwd) return;
+  directories.set(id, cwd);
+  update(true);
+}
+async function checkUpdate(manual) {
+  if (manual) notify("Checking for updates…");
+  try {
+    const version = await call("checkUpdate");
+    if (!manual && !s.settings.auto_update) return;
+    s.version = version;
+    update();
+    if (!version && manual) notify("MDpeek is up to date");
+  } catch (e) {
+    if (manual) notify(e.message);
+  }
+}
+async function install() {
+  if (s.tabs.some(dirty)) return notify("Save changes before updating");
+  if (confirm("Install MDpeek " + s.version + " and restart?")) {
+    update(true);
+    await call("installUpdate");
+    call("quit");
+  }
+}
 function revealTab() {
   document
     .querySelector("[aria-selected=true]")
@@ -105,6 +131,21 @@ window.addEventListener("unhandledrejection", (event) =>
   notify(event.reason?.message || String(event.reason)),
 );
 function recordSpace() {
+  const tabs = s.terms.map((id) => ({
+    cwd: directories.get(id) || s.space.root_dir || "",
+    second_active: false,
+  }));
+  const active = Math.max(0, s.terms.indexOf(s.activeTerm));
+  if (s.splitTerms && tabs.length === 2) {
+    tabs[0].split = { direction: "right", cwd: tabs[1].cwd };
+    tabs[0].second_active = active === 1;
+    tabs.pop();
+  }
+  s.space.terminal = {
+    tabs,
+    active: Math.min(active, Math.max(0, tabs.length - 1)),
+    visible: !!s.showTerm,
+  };
   const disk = s.tabs.filter((d) => d.path);
   s.space.open_paths = disk.map((d) => d.path);
   s.space.active = Math.max(0, disk.indexOf(current()));
@@ -226,6 +267,26 @@ async function folder() {
   update(true);
 }
 async function loadSpace() {
+  directories.clear();
+  s.terms = [];
+  s.showTerm = false;
+  s.splitTerms = false;
+  const layout = s.space.terminal;
+  for (const [index, tab] of (layout?.tabs || []).entries()) {
+    const id = ++count;
+    s.terms.push(id);
+    directories.set(id, tab.cwd);
+    if (index === layout.active) s.activeTerm = id;
+    if (tab.split) {
+      const second = ++count;
+      s.terms.push(second);
+      directories.set(second, tab.split.cwd);
+      if (index === layout.active && tab.second_active) s.activeTerm = second;
+      s.splitTerms = true;
+    }
+  }
+  s.showTerm = !!layout?.visible && s.terms.length > 0;
+
   const files = s.space.open_paths.slice(),
     active = s.space.active;
   s.space.document_positions ??= {};
@@ -272,7 +333,7 @@ async function start() {
     ready = true;
     return;
   }
-  const { session, settings, templates } = await call("init");
+  const { session, settings, templates, updates } = await call("init");
   const {
     other_spaces,
     recent_paths,
@@ -289,10 +350,12 @@ async function start() {
     space,
     settings,
     templates,
+    updates,
   });
   await loadSpace();
   ready = true;
   update();
+  if (updates && settings.auto_update) checkUpdate(false);
 }
 async function save(as = false, d = current()) {
   if (!d || d.text == null || d.saving) return;
@@ -391,7 +454,7 @@ function terminal(newPane = false) {
     s.terms = [...s.terms, s.activeTerm];
     s.showTerm = true;
   } else s.showTerm = !s.showTerm;
-  update();
+  update(true);
   requestAnimationFrame(() =>
     document.querySelector(".term-slot:not([hidden]) textarea")?.focus(),
   );
@@ -400,7 +463,8 @@ function closeTerm(id) {
   s.terms = s.terms.filter((x) => x !== id);
   s.activeTerm = s.terms.at(-1);
   s.showTerm = !!s.terms.length;
-  update();
+  if (s.terms.length < 2) s.splitTerms = false;
+  update(true);
 }
 function pin(d) {
   s.pinned_paths = s.pinned_paths.includes(d.path)
@@ -525,6 +589,17 @@ function actions(name) {
     ];
   if (name === "Settings")
     return [
+      ...(s.updates
+        ? [
+            run("Check for updates", () => checkUpdate(true), ArrowDownToLine),
+            run(
+              "Automatic updates",
+              () => config("auto_update", !s.settings.auto_update),
+              Settings,
+              s.settings.auto_update ? "On" : "Off",
+            ),
+          ]
+        : []),
       run(
         s.dark_mode ? "Light theme" : "Dark theme",
         () => {
@@ -921,6 +996,9 @@ function App() {
             <span class="space">{state().space?.name}</span>
             {icon(ChevronDown, 13)}
           </Button>
+          <Show when={state().version}>
+            <button onClick={install}>Install {state().version}</button>
+          </Show>
           <div class="tabs" role="tablist" aria-label="Documents">
             <For each={state().tabs}>
               {(d, i) => (
@@ -1185,7 +1263,7 @@ function App() {
                 click={() => {
                   s.splitTerms = !s.splitTerms;
                   if (s.splitTerms && s.terms.length < 2) terminal(true);
-                  update();
+                  update(true);
                 }}
               />
               <div class="grow" />
@@ -1208,6 +1286,8 @@ function App() {
                   >
                     <Terminal
                       id={id}
+                      cwd={directories.get(id)}
+                      onDirectory={shellLocation}
                       path={doc()?.path}
                       root={state().space.root_dir}
                     />

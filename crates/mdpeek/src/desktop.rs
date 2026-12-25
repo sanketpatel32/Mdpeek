@@ -28,9 +28,15 @@ use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 const HOME: &str = "mdpeek://localhost/";
 const HTML: &[u8] = include_bytes!("../../../ui/dist/index.html");
 
+enum Message {
+    Request(String),
+    Update(u64, Result<Option<crate::updater::PreparedUpdate>>),
+}
+
 pub fn run() -> Result<()> {
-    let event_loop = EventLoopBuilder::<String>::with_user_event().build();
+    let event_loop = EventLoopBuilder::<Message>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    let updates = event_loop.create_proxy();
     let icon = image::load_from_memory(include_bytes!("../../../app-icon.png"))
         .ok()
         .and_then(|img| {
@@ -54,7 +60,7 @@ pub fn run() -> Result<()> {
         .with_navigation_handler(|url| matches!(url.as_str(), HOME | "https://mdpeek.localhost/"))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_ipc_handler(move |req| {
-            let _ = proxy.send_event(req.into_body());
+            let _ = proxy.send_event(Message::Request(req.into_body()));
         })
         .with_url(HOME);
     #[cfg(windows)]
@@ -86,11 +92,34 @@ pub fn run() -> Result<()> {
                 }
                 let _ = web.evaluate_script("window.requestQuit()");
             }
-            Event::UserEvent(raw) => {
+            Event::UserEvent(Message::Update(id, result)) => {
+                app.checking = false;
+                let response = match result {
+                    Ok(update) => {
+                        app.update = update;
+                        json!({"id":id,"data":app.update.as_ref().map(|item|&item.version)})
+                    }
+                    Err(err) => json!({"id":id,"error":err.to_string()}),
+                };
+                let _ = web.evaluate_script(&format!("window.reply({response})"));
+            }
+            Event::UserEvent(Message::Request(raw)) => {
                 let Ok(msg) = serde_json::from_str::<Value>(&raw) else {
                     return;
                 };
                 let Some(id) = msg["id"].as_u64() else { return };
+                if msg["op"] == "checkUpdate"
+                    && !app.checking
+                    && app.update.is_none()
+                    && crate::updater::supported()
+                {
+                    let tx = updates.clone();
+                    app.checking = true;
+                    std::thread::spawn(move || {
+                        let _ = tx.send_event(Message::Update(id, crate::updater::prepare()));
+                    });
+                    return;
+                }
                 if msg["op"] == "quit" {
                     *flow = ControlFlow::Exit;
                     return;
@@ -131,11 +160,14 @@ struct Desktop {
     originals: HashMap<PathBuf, (String, TextFormat)>,
     shells: HashMap<u64, WebTerminal>,
     dirty: bool,
+    checking: bool,
+    update: Option<crate::updater::PreparedUpdate>,
+    shell_dirs: HashSet<PathBuf>,
 }
 
 fn png(mut page: crate::pdf::PdfPage) -> Result<String> {
     use image::ImageEncoder;
-    for pixel in page.bgra.chunks_exact_mut(4) {
+    for pixel in page.bgra.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let mut bytes = Vec::new();
@@ -234,6 +266,18 @@ impl Desktop {
         }
         match op {
             "title" => {}
+            "checkUpdate" => {
+                ensure!(!self.checking, "Already checking for updates");
+                return Ok(json!(self.update.as_ref().map(|item| &item.version)));
+            }
+            "installUpdate" => {
+                ensure!(!self.dirty, "Save changes before updating");
+                self.update
+                    .as_mut()
+                    .context("No update available")?
+                    .launch()?;
+            }
+
             "mermaid" => {
                 ensure!(text.len() < 32 * 1024, "Diagram too large");
                 return Ok(crate::mermaid::diagram(text).unwrap_or_default());
@@ -390,6 +434,8 @@ impl Desktop {
                 for space in std::iter::once(&session.space).chain(&session.other_spaces) {
                     self.files.extend(space.open_paths.iter().cloned());
                     self.roots.extend(space.root_dir.clone());
+                    self.shell_dirs
+                        .extend(space.terminal.directories().cloned());
                 }
                 self.files.extend(
                     session
@@ -400,7 +446,7 @@ impl Desktop {
                 );
                 let templates=crate::templates::list_templates().into_iter().map(|t|json!({"name":t.name,"text":crate::templates::fill_placeholders(&t.source,&t.name,chrono::Local::now())})).collect::<Vec<_>>();
                 return Ok(
-                    json!({"session":session,"settings":settings::load_settings(),"templates":templates}),
+                    json!({"session":session,"settings":settings::load_settings(),"templates":templates,"updates":crate::updater::supported()}),
                 );
             }
             "session" => {
@@ -580,7 +626,12 @@ impl Desktop {
                 match m["action"].as_str() {
                     Some("open") => {
                         ensure!(self.shells.len() < 32, "Too many terminals");
-                        let cwd = root
+                        let saved = m["cwd"]
+                            .as_str()
+                            .map(PathBuf::from)
+                            .filter(|p| self.shell_dirs.contains(p) && p.is_dir());
+                        let cwd = saved
+                            .or(root)
                             .or_else(|| {
                                 path.parent()
                                     .filter(|_| self.files.contains(&path))
