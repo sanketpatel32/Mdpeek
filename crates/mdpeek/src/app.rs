@@ -4751,7 +4751,10 @@ impl Mdpeek {
             _ => return div().into_any_element(),
         };
         let outline = active.outline(cx);
-        if outline.headings.is_empty() && outline.tasks.is_empty() {
+        let done = outline.completed.len();
+        let total = done + outline.tasks.len();
+        let showing_done = active.show_completed && done > 0;
+        if outline.headings.is_empty() && total == 0 {
             return if self.space.root_dir.is_none() {
                 v_flex()
                     .w_full()
@@ -4781,6 +4784,83 @@ impl Mdpeek {
             .pt_1()
             .border_t_1()
             .border_color(cx.theme().sidebar_border)
+            .when(total > 0, |panel| {
+                let toggle = document.clone();
+                let copy = document.clone();
+                let action = if showing_done {
+                    "Back to outline"
+                } else {
+                    "Show completed tasks"
+                };
+                panel.child(
+                    v_flex()
+                        .flex_none()
+                        .px_2()
+                        .pb_1()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .child(
+                                    Button::new("task-progress")
+                                        .ghost()
+                                        .xsmall()
+                                        .min_w_0()
+                                        .selected(showing_done)
+                                        .toggled(showing_done)
+                                        .disabled(done == 0)
+                                        .accessibility_label(format!(
+                                            "{done} of {total} tasks complete. {action}"
+                                        ))
+                                        .tooltip(action)
+                                        .child(
+                                            div().truncate().child(format!("{done}/{total} done")),
+                                        )
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            toggle.update(cx, |doc, cx| {
+                                                doc.show_completed = !doc.show_completed;
+                                                cx.notify();
+                                            });
+                                            cx.notify();
+                                        })),
+                                )
+                                .when(done < total, |row| {
+                                    row.child(
+                                        Button::new("copy-open-tasks")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Copy)
+                                            .accessibility_label("Copy open tasks as Markdown")
+                                            .tooltip("Copy open tasks as Markdown")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let checklist =
+                                                    copy.read(cx).outline(cx).open_checklist();
+                                                if !checklist.is_empty() {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(checklist),
+                                                    );
+                                                    this.set_status("Copied open tasks", cx);
+                                                }
+                                            })),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(3.))
+                                .rounded_full()
+                                .overflow_hidden()
+                                .bg(cx.theme().border)
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(done as f32 / total as f32))
+                                        .bg(cx.theme().primary),
+                                ),
+                        ),
+                )
+            })
             .child(
                 v_flex()
                     .flex_1()
@@ -4788,51 +4868,49 @@ impl Mdpeek {
                     .px_2()
                     .pb_2()
                     .children(
-                        [(label, &outline.headings), ("Open tasks", &outline.tasks)]
-                            .into_iter()
-                            .filter(|(_, entries)| !entries.is_empty())
-                            .map(|(label, entries)| {
-                                v_flex()
-                                    .flex_none()
-                                    .child(
-                                        h_flex()
-                                            .px_1()
-                                            .py_2()
-                                            .justify_between()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(label)
-                                            .child(entries.len().to_string()),
-                                    )
-                                    .children(entries.iter().map(|heading| {
-                                        let document = document.clone();
-                                        let title = heading.title.clone();
-                                        let source = heading.source.clone();
-                                        Button::new(("outline-heading", source.start))
-                                            .ghost()
-                                            .small()
-                                            .w_full()
-                                            .justify_start()
-                                            .h_7()
-                                            .pl(px(
-                                                8. + (heading.level.saturating_sub(1) as f32 * 10.)
-                                            ))
-                                            .tooltip(title.clone())
-                                            .accessibility_label(title.clone())
-                                            .child(div().w_full().min_w_0().truncate().child(title))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                document.update(cx, |document, cx| {
-                                                    document.reveal_heading(
-                                                        source.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                });
-                                                this.focus_active(window, cx);
-                                            }))
-                                    }))
-                            }),
+                        [
+                            (label, &outline.headings, !showing_done),
+                            ("Open tasks", &outline.tasks, !showing_done),
+                            ("Completed", &outline.completed, showing_done),
+                        ]
+                        .into_iter()
+                        .filter(|(_, entries, visible)| *visible && !entries.is_empty())
+                        .map(|(label, entries, _)| {
+                            v_flex()
+                                .flex_none()
+                                .child(
+                                    h_flex()
+                                        .px_1()
+                                        .py_2()
+                                        .justify_between()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(label)
+                                        .child(entries.len().to_string()),
+                                )
+                                .children(entries.iter().map(|heading| {
+                                    let document = document.clone();
+                                    let title = heading.title.clone();
+                                    let source = heading.source.clone();
+                                    Button::new(("outline-heading", source.start))
+                                        .ghost()
+                                        .small()
+                                        .w_full()
+                                        .justify_start()
+                                        .h_7()
+                                        .pl(px(8. + (heading.level.saturating_sub(1) as f32 * 10.)))
+                                        .tooltip(title.clone())
+                                        .accessibility_label(title.clone())
+                                        .child(div().w_full().min_w_0().truncate().child(title))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            document.update(cx, |document, cx| {
+                                                document.reveal_heading(source.clone(), window, cx);
+                                            });
+                                            this.focus_active(window, cx);
+                                        }))
+                                }))
+                        }),
                     ),
             )
             .into_any_element()

@@ -184,6 +184,20 @@ pub struct OutlineEntry {
 pub struct Outline {
     pub headings: Vec<OutlineEntry>,
     pub tasks: Vec<OutlineEntry>,
+    pub completed: Vec<OutlineEntry>,
+}
+
+impl Outline {
+    pub fn open_checklist(&self) -> String {
+        self.tasks
+            .iter()
+            .map(|task| format!("- [ ] {}", task.title))
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            )
+    }
 }
 
 // Keep the sidebar cheap even when the document is a generated log or API response.
@@ -264,30 +278,34 @@ pub(crate) struct MarkdownTask {
     pub source: Range<usize>,
 }
 
-fn collect_open_tasks(node: &Node, tasks: &mut Vec<MarkdownTask>) {
+fn visit_tasks(node: &Node, include_completed: bool, visit: &mut impl FnMut(bool, MarkdownTask)) {
     if let Node::ListItem(item) = node
-        && item.checked == Some(false)
+        && let Some(checked) = item.checked
+        && (!checked || include_completed)
         && let Some(first) = item.children.first()
         && let Some(position) = first.position()
     {
-        let title = first
+        let text = first
             .to_string()
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        tasks.push(MarkdownTask {
-            text: if title.is_empty() {
-                "Untitled task".into()
-            } else {
-                title
+        visit(
+            checked,
+            MarkdownTask {
+                text: if text.is_empty() {
+                    "Untitled task".into()
+                } else {
+                    text
+                },
+                line: position.start.line,
+                source: position.start.offset..position.end.offset,
             },
-            line: position.start.line,
-            source: position.start.offset..position.end.offset,
-        });
+        );
     }
     if let Some(children) = node.children() {
         for child in children {
-            collect_open_tasks(child, tasks);
+            visit_tasks(child, include_completed, visit);
         }
     }
 }
@@ -301,18 +319,12 @@ pub(crate) fn parse_markdown_root(source: &str) -> Option<Root> {
     Some(root)
 }
 
-fn tasks_in_nodes(nodes: &[Node]) -> Vec<MarkdownTask> {
+pub(crate) fn open_markdown_tasks(source: &str) -> Vec<MarkdownTask> {
     let mut tasks = Vec::new();
-    for child in nodes {
-        collect_open_tasks(child, &mut tasks);
+    if let Some(root) = parse_markdown_root(source) {
+        visit_tasks(&Node::Root(root), false, &mut |_, task| tasks.push(task));
     }
     tasks
-}
-
-pub(crate) fn open_markdown_tasks(source: &str) -> Vec<MarkdownTask> {
-    parse_markdown_root(source)
-        .map(|root| tasks_in_nodes(&root.children))
-        .unwrap_or_default()
 }
 
 fn markdown_outline(kind: DocumentKind, source: &str) -> Outline {
@@ -322,14 +334,18 @@ fn markdown_outline(kind: DocumentKind, source: &str) -> Outline {
     let Some(root) = parse_markdown_root(source) else {
         return Outline::default();
     };
-    let tasks = tasks_in_nodes(&root.children)
-        .into_iter()
-        .map(|task| OutlineEntry {
-            level: 1,
-            title: task.text,
-            source: task.source,
-        })
-        .collect();
+    let mut tasks = Vec::new();
+    let mut completed = Vec::new();
+    for child in &root.children {
+        visit_tasks(child, true, &mut |checked, task| {
+            let entries = if checked { &mut completed } else { &mut tasks };
+            entries.push(OutlineEntry {
+                level: 1,
+                title: task.text,
+                source: task.source,
+            });
+        });
+    }
     let headings = root
         .children
         .into_iter()
@@ -350,7 +366,11 @@ fn markdown_outline(kind: DocumentKind, source: &str) -> Outline {
             })
         })
         .collect();
-    Outline { headings, tasks }
+    Outline {
+        headings,
+        tasks,
+        completed,
+    }
 }
 
 pub struct DocumentView {
@@ -359,6 +379,7 @@ pub struct DocumentView {
     editor: Entity<EditorState>,
     preview: Entity<TextViewState>,
     outline: OnceCell<Outline>,
+    pub show_completed: bool,
     stats: OnceCell<DocumentStats>,
     mode: ViewMode,
     saved_value: String,
@@ -480,6 +501,7 @@ impl DocumentView {
                 _ => ViewMode::Edit,
             },
             outline: OnceCell::new(),
+            show_completed: false,
             stats: OnceCell::new(),
             saved_value: content,
             text_format,
@@ -2297,9 +2319,25 @@ mod outline_tests {
     }
 
     #[test]
-    fn outline_shows_only_unfinished_tasks_with_navigable_source_ranges() {
+    fn checklist_keeps_open_titles_in_document_order() {
+        let outline = markdown_outline(
+            DocumentKind::Markdown,
+            "- [ ] First\n- [X] Done\n- [ ] Last",
+        );
+        assert_eq!(outline.open_checklist(), "- [ ] First\n- [ ] Last");
+        let finished = markdown_outline(DocumentKind::Markdown, "- [x] Done");
+        assert!(finished.open_checklist().is_empty());
+        assert_eq!(finished.completed.len(), 1);
+    }
+
+    #[test]
+    fn outline_separates_finished_tasks_with_navigable_source_ranges() {
         let source = "- [x] Done\n  - [ ] Check *café*\n\n```\n- [ ] example\n```";
         let outline = markdown_outline(DocumentKind::Markdown, source);
+        assert_eq!(outline.completed.len(), 1);
+        assert_eq!(&source[outline.completed[0].source.clone()], "Done");
+        assert_eq!(outline.open_checklist(), "- [ ] Check café");
+        assert_eq!(super::open_markdown_tasks(source).len(), 1);
         assert_eq!(outline.tasks.len(), 1);
         assert_eq!(outline.tasks[0].title, "Check café");
         assert_eq!(&source[outline.tasks[0].source.clone()], "Check *café*");

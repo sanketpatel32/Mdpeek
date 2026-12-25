@@ -6,7 +6,7 @@
 
 **Read, write and review Markdown in native desktop windows.**
 
-[Download for Windows](https://github.com/sanketpatel32/Mdpeek/releases/download/v4.3.0/mdpeek-4.3.0-setup.exe) · [Portable Windows, Linux and Intel Mac](https://github.com/sanketpatel32/Mdpeek/releases/latest) · [Keyboard shortcuts](#keyboard-shortcuts)
+[Website](https://sanketpatel32.github.io/Mdpeek/) · [Download for Windows](https://github.com/sanketpatel32/Mdpeek/releases/download/v4.4.0/mdpeek-4.4.0-setup.exe) · [Portable Windows, Linux and Intel Mac](https://github.com/sanketpatel32/Mdpeek/releases/latest) · [Keyboard shortcuts](#keyboard-shortcuts)
 
 </div>
 
@@ -21,6 +21,7 @@ Open a Markdown file and the preview uses the available width. The current view 
 - Use **F11** to read or **Ctrl+Shift+Enter** to write with the header hidden. Press **Esc** to leave writing focus.
 - Type `/` on a new Markdown line, then narrow the menu with a word like `table` or `task`. Press Enter to insert the block.
 - Pick an item under **Open tasks** to jump to its line. Tick it in Preview to update the Markdown and remove it from the list. Nested tasks count, examples inside code fences stay out.
+- In the development build, select the sidebar progress count to review completed tasks. Select it again to return to the outline. The copy button puts open task titles on the clipboard as a flat Markdown checklist.
 
 [Full-width preview](.github/assets/mdpeek-preview.png) · [Narrow window](.github/assets/mdpeek-narrow.png) · [Release notes](CHANGELOG.md)
 
