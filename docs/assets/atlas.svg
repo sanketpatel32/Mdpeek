@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 610">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#89bafd"/><stop offset=".48" stop-color="#e6f3ff"/><stop offset="1" stop-color="#7ca8ed"/>
+    </linearGradient>
+    <pattern id="mesh" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#fff" opacity=".32"/>
+    </pattern>
+    <path id="ridge" d="M-15 409Q80 392 171 469T418 525T656 447T830 417" fill="none"/>
+    <g id="contours">
+      <use href="#ridge"/><use href="#ridge" y="8"/><use href="#ridge" y="16"/><use href="#ridge" y="24"/>
+    </g>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h800v610H0z"/>
+  <circle cx="641" cy="100" r="76" fill="#fff4d3"/>
+  <path fill="url(#mesh)" d="M0 0h800v610H0z"/>
+  <path fill="#729fe3" d="m0 195 93-111 24 28 53-67 117 163 138 98 81-78 80 17 107-132 44 46 63-73v524H0Z"/>
+  <path fill="#daeaff" d="m93 84-41 49 40-27 8 17 17-11 53-67 44 61-41-30-16 27-5-11-34 40Z"/>
+  <path fill="#497adb" d="m0 185 48 48 24-4 102 68 140 6 91 64 176-94 104-12 115-92v441H0Z"/>
+  <path fill="#2955bc" d="M0 302q92 7 165 83t289 55 212-56 134-99v325H0Z"/>
+  <path fill="#183782" d="M0 390q74 6 182 80t262 38 202-71 154-46v219H0Z"/>
+  <g stroke="#8db6ff" stroke-width="1" opacity=".52">
+    <use href="#contours"/><use href="#contours" y="32"/><use href="#contours" y="64"/>
+    <use href="#contours" y="96"/><use href="#contours" y="128"/><use href="#contours" y="160"/>
+    <use href="#contours" y="192"/>
+  </g>
+</svg>
