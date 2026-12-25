@@ -114,6 +114,15 @@ pub fn parse_flowchart(source: &str) -> Option<MermaidGraph> {
     })
 }
 
+pub(crate) fn diagram(source: &str) -> Option<serde_json::Value> {
+    let graph = parse_flowchart(source)?;
+    let (positions, width, height) = layout(&graph);
+    let labels = graph.nodes.iter().map(|n| &n.label).collect::<Vec<_>>();
+    Some(
+        serde_json::json!({"positions":positions,"labels":labels,"edges":graph.edges,"width":width,"height":height}),
+    )
+}
+
 fn layout(graph: &MermaidGraph) -> (Vec<(f32, f32)>, f32, f32) {
     let count = graph.nodes.len();
     let mut depths = vec![0usize; count];

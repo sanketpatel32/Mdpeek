@@ -31,7 +31,15 @@ const HTML: &[u8] = include_bytes!("../../../ui/dist/index.html");
 pub fn run() -> Result<()> {
     let event_loop = EventLoopBuilder::<String>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    let icon = image::load_from_memory(include_bytes!("../../../app-icon.png"))
+        .ok()
+        .and_then(|img| {
+            let icon = img.thumbnail(64, 64).to_rgba8();
+            let (w, h) = icon.dimensions();
+            tao::window::Icon::from_rgba(icon.into_raw(), w, h).ok()
+        });
     let window = WindowBuilder::new()
+        .with_window_icon(icon)
         .with_title("MDpeek")
         .with_inner_size(tao::dpi::LogicalSize::new(1200., 800.))
         .build(&event_loop)?;
@@ -156,7 +164,17 @@ impl Desktop {
                 use excalidraw_render::{
                     OutputFormat, RenderRequest, Renderer, SceneDocument, Sizing,
                 };
-                let scene = SceneDocument::parse(&crate::drawing::read(&path)?)?;
+                let source = crate::drawing::read(&path)?;
+                if serde_json::from_slice::<Value>(&source)?["elements"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().all(|e| e["isDeleted"] == true))
+                {
+                    result["image"] = json!(
+                        "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1200' height='800'%3E%3C/svg%3E"
+                    );
+                    return Ok(result);
+                }
+                let scene = SceneDocument::parse(&source)?;
                 let request = RenderRequest::builder(OutputFormat::Png)
                     .sizing(Sizing::MaxDimension(1800.))
                     .padding(32.)
@@ -216,6 +234,138 @@ impl Desktop {
         }
         match op {
             "title" => {}
+            "mermaid" => {
+                ensure!(text.len() < 32 * 1024, "Diagram too large");
+                return Ok(crate::mermaid::diagram(text).unwrap_or_default());
+            }
+            "math" => return Ok(json!(crate::math::prettify_math_source(text))),
+            "changed" => {
+                ensure!(self.files.contains(&path), "Unknown file");
+                let stamp = std::fs::metadata(&path)?
+                    .modified()?
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_millis();
+                return Ok(json!(stamp));
+            }
+            "backlinks" => {
+                ensure!(self.files.contains(&path), "Unknown file");
+                let hits = workspace::find_backlinks(
+                    &root.context("No folder")?,
+                    &path,
+                    &HashMap::new(),
+                    200,
+                );
+                self.files.extend(hits.iter().map(|h| h.path.clone()));
+                return Ok(json!(
+                    hits.iter()
+                        .map(|h| json!({"path":h.path,"line":h.line,"text":h.text}))
+                        .collect::<Vec<_>>()
+                ));
+            }
+            "snippet" => {
+                crate::templates::save_template(m["name"].as_str().context("Enter a name")?, text)?;
+            }
+
+            "daily" => {
+                use std::io::Write;
+                let root = root.context("Open a folder first")?;
+                let dir = root.join("daily");
+                std::fs::create_dir_all(&dir)?;
+                ensure!(
+                    dir.canonicalize()?.starts_with(root.canonicalize()?),
+                    "Daily notes folder outside workspace"
+                );
+                let date = chrono::Local::now().format("%Y-%m-%d");
+                let file = dir.join(format!("{date}.md"));
+                if !file.exists() {
+                    let mut output = std::fs::File::create_new(&file)?;
+                    writeln!(output, "# {date}\n\n## Notes\n\n## Tasks\n\n- [ ] ")?;
+                }
+                ensure!(
+                    file.canonicalize()?.starts_with(dir.canonicalize()?),
+                    "Note outside daily folder"
+                );
+                self.files.insert(file.clone());
+                return self.read(file, 0);
+            }
+            "drawing" => {
+                if let Some(mut dest) = rfd::FileDialog::new()
+                    .set_file_name("Drawing.excalidraw")
+                    .save_file()
+                {
+                    if dest.extension().is_none() {
+                        dest.set_extension("excalidraw");
+                    }
+                    crate::drawing::create(&dest)?;
+                    self.files.insert(dest.clone());
+                    return self.read(dest, 0);
+                }
+            }
+            "mcp" => {
+                ensure!(
+                    self.files.contains(&path)
+                        && DocumentKind::from_path(&path) == DocumentKind::Excalidraw,
+                    "Unknown drawing"
+                );
+                return Ok(json!(crate::drawing_agent::config(&path)?));
+            }
+            "transform" => {
+                use crate::text_transform::{TransformOperation::*, apply_transform};
+                let offset = |field: &str| -> Result<usize> {
+                    let n = m[field].as_u64().context("Missing offset")? as usize;
+                    ensure!(text.is_char_boundary(n), "Invalid offset");
+                    Ok(n)
+                };
+                let a = offset("a")?;
+                let b = offset("b")?;
+                ensure!(a <= b, "Invalid selection");
+                let result = match m["action"].as_str().unwrap_or_default() {
+                    "Duplicate lines" => crate::editor_ops::duplicate_lines(text, a, b),
+                    "Join lines" => crate::editor_ops::join_line(text, a),
+                    "Move lines up" => crate::editor_ops::move_lines(text, a, b, true),
+                    "Move lines down" => crate::editor_ops::move_lines(text, a, b, false),
+                    action => apply_transform(
+                        text,
+                        a,
+                        b,
+                        match action {
+                            "Sort ascending" => SortAscending,
+                            "Sort descending" => SortDescending,
+                            "Uppercase" => Uppercase,
+                            "Lowercase" => Lowercase,
+                            "Title case" => TitleCase,
+                            "Toggle case" => ToggleCase,
+                            "Table of contents" => InsertToc,
+                            "Insert date" => InsertDate,
+                            _ => bail!("Unknown edit"),
+                        },
+                    ),
+                };
+                let start = result.text[..result.start].encode_utf16().count();
+                let end = result.text[..result.end].encode_utf16().count();
+                return Ok(json!({"text":result.text,"start":start,"end":end}));
+            }
+            "table" => {
+                let mut table = crate::table::parse_table_at(text, index)
+                    .context("Place the cursor in a Markdown table")?;
+                if m["rows"].is_null() {
+                    return Ok(json!(table.rows));
+                }
+                let rows: Vec<Vec<String>> = serde_json::from_value(m["rows"].clone())?;
+                ensure!(
+                    !rows.is_empty()
+                        && !rows[0].is_empty()
+                        && rows.iter().all(|row| row.len() == rows[0].len()),
+                    "Invalid table"
+                );
+                table
+                    .alignments
+                    .resize(rows[0].len(), crate::table::Alignment::None);
+                table.set_cells(rows);
+                let mut output = text.to_owned();
+                output.replace_range(table.start..table.end, &crate::table::emit_table(&table));
+                return Ok(json!(output));
+            }
             "init" => {
                 let mut session = settings::load_session();
                 let args = std::env::args_os()
@@ -228,7 +378,7 @@ impl Desktop {
                 }
                 for file in args.into_iter().filter(|p| p.is_file()) {
                     if !session.space.open_paths.contains(&file) {
-                        session.space.open_paths.push(file);
+                        session.space.open_paths.push(file.clone());
                     }
                     session.space.active = session
                         .space
@@ -481,4 +631,43 @@ fn image_uri(path: &Path) -> Result<String> {
         "data:image/{media};base64,{}",
         STANDARD.encode(std::fs::read(path)?)
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Desktop, json};
+
+    #[test]
+    fn bridge_preserves_text_format_and_rejects_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.txt");
+        std::fs::write(&path, b"\xef\xbb\xbfhello\r\n").unwrap();
+        let mut app = Desktop::default();
+        let read = json!({"op":"read","path":path});
+        let save = json!({"op":"save","path":path,"text":"world\n"});
+        assert!(app.request(&read).is_err());
+        assert!(app.request(&save).is_err());
+        app.files.insert(path.clone());
+        assert_eq!(app.request(&read).unwrap()["text"], "hello\n");
+        app.request(&save).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"\xef\xbb\xbfworld\r\n");
+        std::fs::write(&path, "external edit").unwrap();
+        assert!(app.request(&save).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "external edit");
+    }
+
+    #[test]
+    fn bridge_preserves_json_and_checks_utf8_boundaries() {
+        let mut app = Desktop::default();
+        let data = app
+            .request(&json!({"op":"json","text":r#"{"a": 1, "a": 2}"#,"compact":true}))
+            .unwrap();
+        assert_eq!(data, r#"{"a":1,"a":2}"#);
+        let mut edit = json!({"op":"transform","text":"界abc","action":"Uppercase","a":1,"b":6});
+        assert!(app.request(&edit).is_err());
+        edit["a"] = json!(3);
+        let transformed = app.request(&edit).unwrap();
+        assert_eq!(transformed["text"], "界ABC");
+        assert_eq!(transformed["start"], 1);
+    }
 }

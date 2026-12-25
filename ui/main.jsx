@@ -19,14 +19,11 @@ import {
   Pin,
   Check,
   FilePlus,
-  PanelBottom,
   Save,
   Code,
   Eye,
   BookOpen,
   History,
-  Copy,
-  Command,
   createElement,
 } from "lucide";
 import { call } from "./bridge";
@@ -42,6 +39,14 @@ const icon = (data, size = 16) =>
   });
 const fileName = (path) => path?.split(/[\\/]/).pop();
 let count = 0;
+const closedTabs = [];
+function revealTab() {
+  document
+    .querySelector("[aria-selected=true]")
+    ?.closest(".tab")
+    ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+window.addEventListener("resize", revealTab);
 const emptySpace = (name) => ({
   name,
   open_paths: [],
@@ -87,7 +92,6 @@ const [query, setQuery] = createSignal("");
 const [results, setResults] = createSignal([]);
 const [notice, setNotice] = createSignal("");
 let noticeTimer,
-  saveTimer,
   editor,
   dialog,
   filter,
@@ -145,7 +149,7 @@ function add(data) {
     activate(s.tabs.indexOf(old));
     return;
   }
-  const pos = s.space.document_positions[data.path];
+  const pos = s.space.document_positions?.[data.path];
   const mode =
     data.mode ||
     pos?.mode ||
@@ -180,18 +184,15 @@ function remember() {
     d.scroll = el.scrollTop;
   }
 }
-function activate(i) {
-  remember();
+function activate(i, rememberPrevious = true) {
+  if (rememberPrevious) remember();
   s.active = Math.max(0, i);
   update(true);
-  requestAnimationFrame(() => {
-    document
-      .querySelector("[aria-selected=true]")
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  queueMicrotask(() => {
+    revealTab();
     const el = activeEditor(),
       d = current();
     if (el && d) {
-      el.value = d.text;
       el.setSelectionRange(d.cursor || 0, d.cursor || 0);
       el.scrollTop = d.scroll || 0;
       if (d.mode === "Edit" && !menu()) el.focus();
@@ -201,14 +202,15 @@ function activate(i) {
 function close(d = current()) {
   if (!d || (dirty(d) && !confirm("Discard changes to " + d.name + "?")))
     return;
+  remember();
+  if (d.path) closedTabs.push(d.path);
   const previous = current();
   s.tabs = s.tabs.filter((x) => x !== d);
   s.active =
     previous === d
       ? Math.min(s.active, s.tabs.length - 1)
       : s.tabs.indexOf(previous);
-  editor = null;
-  activate(s.active);
+  activate(s.active, false);
 }
 async function open(path) {
   const i = s.tabs.findIndex((d) => d.path && d.path === path);
@@ -294,6 +296,7 @@ async function start() {
 }
 async function save(as = false, d = current()) {
   if (!d || d.text == null || d.saving) return;
+  clearTimeout(d.saveTimer);
   d.saving = true;
   const text = d.text;
   try {
@@ -319,10 +322,10 @@ function edit(text) {
   const d = current();
   d.text = text;
   update();
-  clearTimeout(saveTimer);
+  clearTimeout(d.saveTimer);
   if (s.settings.autosave && d.path)
-    saveTimer = setTimeout(() => {
-      if (s.tabs.includes(d) && dirty(d)) save(false, d);
+    d.saveTimer = setTimeout(() => {
+      if (s.settings.autosave && s.tabs.includes(d) && dirty(d)) save(false, d);
     }, 900);
 }
 function mode(value) {
@@ -451,6 +454,9 @@ function actions(name) {
     option(label, action, glyph, hint);
   const newDocs = [
     run("New Markdown", () => add(fresh()), FilePlus, "Ctrl N"),
+    run("New Excalidraw", async () => add(await call("drawing")), FilePlus),
+    run("Daily note", daily, BookOpen, "Ctrl Shift D"),
+
     run("New text file", () => add(fresh("", "Untitled.txt"))),
     run("New JSON file", () => add(fresh("{}", "Untitled.json")), Code),
     ...s.templates.map((t) => run(t.name, () => add(fresh(t.text)))),
@@ -567,11 +573,81 @@ function actions(name) {
     run("Toggle terminal", () => terminal(), SquareTerminal),
     run("Settings", () => popup("Settings"), Settings, "Ctrl ,"),
   ];
+  if (d?.path && root)
+    list.push(
+      run("Backlinks", async () => {
+        const hits = await call("backlinks", { root, path: d.path });
+        popup("History");
+        setResults(
+          hits.map((h) =>
+            run(
+              h.text,
+              async () => {
+                await open(h.path);
+                jump(h.line - 1);
+              },
+              FileText,
+              fileName(h.path),
+            ),
+          ),
+        );
+      }),
+    );
   if (d?.text != null) {
+    list.push(
+      run("Save as template", async () => {
+        const name = prompt("Template name")?.trim();
+        if (!name) return;
+        await call("snippet", { name, text: d.text });
+        s.templates.push({ name, text: d.text });
+        notify("Template saved");
+      }),
+    );
+    for (const label of [
+      "Duplicate lines",
+      "Join lines",
+      "Move lines up",
+      "Move lines down",
+      "Sort ascending",
+      "Sort descending",
+      "Uppercase",
+      "Lowercase",
+      "Title case",
+      "Toggle case",
+      "Table of contents",
+      "Insert date",
+    ])
+      list.push(run(label, () => transform(label), Code));
+    if (d.kind === "Markdown")
+      list.push(run("Edit table", tableEditor, LayoutGrid, "Ctrl Alt M"));
+    if (d.path)
+      list.push(
+        run(
+          "Reload from disk",
+          async () => {
+            if (dirty(d) && !confirm("Discard edits and reload?")) return;
+            const file = await call("read", { path: d.path });
+            Object.assign(d, file, { saved: file.text });
+            update();
+          },
+          History,
+        ),
+      );
     list.unshift(
       run("Save", () => save(), Save, "Ctrl S"),
-      run("Save as…", () => save(true), Save, "Ctrl Shift S"),
+      run("Save as…", () => save(true), Save, "Ctrl Alt S"),
     );
+    if (d.kind === "Json")
+      list.push(
+        run(
+          "Validate JSON",
+          async () => {
+            await call("json", { text: d.text });
+            notify("Valid JSON");
+          },
+          Check,
+        ),
+      );
     if (d.kind === "Json")
       for (const [label, compact] of [
         ["Format JSON", false],
@@ -646,6 +722,107 @@ function actions(name) {
   return list;
 }
 
+async function daily() {
+  if (!s.space.root_dir) await folder();
+  if (s.space.root_dir) add(await call("daily", { root: s.space.root_dir }));
+}
+function byteOffset(text, n) {
+  return new TextEncoder().encode(text.slice(0, n)).length;
+}
+async function transform(action) {
+  const d = current(),
+    text = d.text,
+    el = activeEditor();
+  const a = byteOffset(text, el?.selectionStart ?? d.cursor ?? 0),
+    b = byteOffset(text, el?.selectionEnd ?? d.cursor ?? 0);
+  const value = await call("transform", { text, action, a, b });
+  if (current() !== d || d.text !== text) return;
+  edit(value.text);
+  if (!el) mode("Edit");
+  requestAnimationFrame(() => {
+    editor.focus();
+    editor.setSelectionRange(value.start, value.end);
+  });
+}
+async function tableEditor() {
+  const d = current();
+  if (d?.kind !== "Markdown") return;
+  const text = d.text,
+    index = byteOffset(text, activeEditor()?.selectionStart ?? d.cursor ?? 0);
+  const rows = await call("table", { text, index });
+  const modal = document.createElement("dialog"),
+    form = document.createElement("form");
+  form.className = "table-editor";
+  const table = document.createElement("table");
+  function draw() {
+    table.replaceChildren();
+    rows.forEach((row) => {
+      const tr = table.insertRow();
+      row.forEach((value, c) => {
+        const input = document.createElement("input");
+        input.value = value;
+        input.ariaLabel = "Row " + (tr.rowIndex + 1) + ", column " + (c + 1);
+        input.oninput = () => (row[c] = input.value);
+        tr.insertCell().append(input);
+      });
+    });
+  }
+  draw();
+  form.append(table);
+  for (const [label, fn] of [
+    ["Add row", () => rows.push(rows[0].map(() => ""))],
+    ["Add column", () => rows.forEach((r) => r.push(""))],
+    ["Cancel", () => modal.close()],
+    [
+      "Apply",
+      async () => {
+        const value = await call("table", { text, index, rows });
+        if (current() === d && d.text === text) edit(value);
+        modal.close();
+      },
+    ],
+  ]) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.onclick = () => {
+      fn();
+      draw();
+    };
+    form.append(b);
+  }
+  form.onsubmit = (e) => e.preventDefault();
+  modal.onclose = () => modal.remove();
+  modal.append(form);
+  document.querySelector("main").append(modal);
+  modal.showModal();
+}
+function editorKeys(e) {
+  if (e.isComposing) return;
+  const el = e.target,
+    start = el.selectionStart;
+  if (start !== el.selectionEnd || current().kind !== "Markdown") return;
+  const line = el.value.slice(0, start).split("\n").at(-1);
+  if (e.key === "/" && !line.trim() && !e.ctrlKey && !e.altKey) {
+    e.preventDefault();
+    popup("Format");
+    return;
+  }
+  if (e.key !== "Enter" || e.shiftKey || e.ctrlKey) return;
+  const match = line.match(
+    /^(\s*(?:>\s*)*)([-*+]|\d+[.)])\s+(\[[xX ]\]\s+)?(.*)$/,
+  );
+  if (!match) return;
+  e.preventDefault();
+  const marker = match[2].replace(/^\d+/, (n) => Number(n) + 1);
+  el.setRangeText(
+    match[4] ? "\n" + match[1] + marker + " " + (match[3] ? "[ ] " : "") : "",
+    match[4] ? start : start - line.length,
+    start,
+    "end",
+  );
+  edit(el.value);
+}
 function choose(o) {
   if (o) {
     dismiss();
@@ -914,6 +1091,7 @@ function App() {
                     spellcheck={false}
                     wrap={state().settings.editor_word_wrap ? "soft" : "off"}
                     value={doc()?.text ?? ""}
+                    onKeyDown={editorKeys}
                     onInput={(e) => edit(e.currentTarget.value)}
                     onScroll={(e) => {
                       const nums = e.target.previousElementSibling;
@@ -1139,11 +1317,26 @@ window.addEventListener("keydown", (e) => {
     ctrl = e.ctrlKey || e.metaKey;
   const combo =
     (ctrl ? "c" : "") + (e.shiftKey ? "s" : "") + (e.altKey ? "a" : "") + k;
+  const command = (label) =>
+    actions("Commands")
+      .find((x) => x.label === label)
+      ?.action();
   const shortcuts = {
+    cb: panel,
+    csl: () => {
+      s.dark_mode = !s.dark_mode;
+      update(true);
+    },
+    cat: () => {
+      if (closedTabs.length) open(closedTabs.pop());
+    },
+    cf: () => (s.space.root_dir ? popup("Search") : popup("Quick open")),
     cn: () => add(fresh()),
     ct: () => add(fresh()),
     co: () => open(),
     cse: folder,
+    csd: daily,
+    cam: tableEditor,
     cp: () => popup("Quick open"),
     cap: () => popup("Commands"),
     csf: () => (s.space.root_dir ? popup("Search") : folder()),
@@ -1160,7 +1353,12 @@ window.addEventListener("keydown", (e) => {
     Object.assign(shortcuts, {
       cw: () => close(),
       cs: () => save(),
-      css: () => save(true),
+      cas: () => save(true),
+      css: () => popup("New"),
+      cf4: () => close(),
+      cr: () => command("Reload from disk"),
+      cpageup: () => activate((s.active + s.tabs.length - 1) % s.tabs.length),
+      cpagedown: () => activate((s.active + 1) % s.tabs.length),
       ctab: () => activate((s.active + 1) % s.tabs.length),
       cstab: () => activate((s.active + s.tabs.length - 1) % s.tabs.length),
       "c+": () => zoom(0.1),
@@ -1180,7 +1378,17 @@ window.addEventListener("keydown", (e) => {
   if (d?.text != null)
     Object.assign(shortcuts, {
       ce: () => mode(d.mode === "Edit" ? "Preview" : "Edit"),
-      cb: () => insert("**", "**"),
+      cd: () => transform("Duplicate lines"),
+      cj: () => transform("Join lines"),
+      aarrowup: () => transform("Move lines up"),
+      aarrowdown: () => transform("Move lines down"),
+      cai: () => command("Check links"),
+      csh: () => command("Export HTML"),
+      csp: () => command("Export PDF"),
+      cst: () => command("Export TXT"),
+      ck: () => insert("[", "](https://)"),
+      csx: () => insert("~~", "~~"),
+      "c\x60": () => insert("\x60", "\x60"),
       ci: () => insert("_", "_"),
       csenter: () => {
         s.focus = true;
@@ -1191,7 +1399,7 @@ window.addEventListener("keydown", (e) => {
         if (n > 0) jump(n - 1);
       },
     });
-  if (shortcuts[combo]) {
+  if (Object.hasOwn(shortcuts, combo)) {
     e.preventDefault();
     shortcuts[combo]();
   }

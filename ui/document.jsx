@@ -18,6 +18,7 @@ export function preview(text) {
         " ",
       ),
     ALLOWED_ATTR: [
+      "class",
       "alt",
       "href",
       "src",
@@ -31,6 +32,50 @@ export function preview(text) {
     ALLOW_ARIA_ATTR: false,
   });
 }
+function diagram(host, data) {
+  if (!data || !host.isConnected) return;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 " + data.width + " " + data.height);
+  svg.style.maxWidth = data.width + "px";
+  svg.style.width = "100%";
+  function element(name, attrs) {
+    const el = document.createElementNS(svg.namespaceURI, name);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.append(el);
+    return el;
+  }
+  for (const [a, b] of data.edges) {
+    const [x, y] = data.positions[a],
+      [u, v] = data.positions[b];
+    element("line", {
+      x1: x + 65,
+      y1: y + 24,
+      x2: u + 65,
+      y2: v + 24,
+      stroke: "var(--accent)",
+      "stroke-width": 2,
+    });
+  }
+  data.positions.forEach(([x, y], i) => {
+    element("rect", {
+      x,
+      y,
+      width: 130,
+      height: 48,
+      rx: 5,
+      fill: "var(--soft)",
+      stroke: "var(--line)",
+    });
+    element("text", {
+      x: x + 65,
+      y: y + 29,
+      "text-anchor": "middle",
+      fill: "currentColor",
+      "font-size": 13,
+    }).textContent = data.labels[i];
+  });
+  host.replaceWith(svg);
+}
 export function Preview(p) {
   let el;
   createEffect(
@@ -38,6 +83,34 @@ export function Preview(p) {
     ([text, path]) => {
       const host = el;
       host.innerHTML = preview(text);
+      for (const block of host.querySelectorAll(
+        "pre > code.language-mermaid",
+      )) {
+        call("mermaid", { text: block.textContent }).then((data) =>
+          diagram(block.parentElement, data),
+        );
+      }
+      for (const b of host.querySelectorAll("blockquote p:first-child")) {
+        if (/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i.test(b.textContent))
+          b.parentElement.classList.add("callout");
+      }
+      if (text.includes("$") && window.ipc) {
+        const walk = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        while (walk.nextNode())
+          if (
+            !walk.currentNode.parentElement.closest("code,pre") &&
+            walk.currentNode.data.includes("$")
+          )
+            nodes.push(walk.currentNode);
+        for (const node of nodes) {
+          const parts = node.data.split(/\${1,2}([^$\n]+)\${1,2}/g);
+          if (parts.length > 1)
+            Promise.all(
+              parts.map((t, i) => (i % 2 ? call("math", { text: t }) : t)),
+            ).then((parts) => (node.data = parts.join("")));
+        }
+      }
       const tasks = p.tasks;
       host.querySelectorAll("input").forEach((box, i) => {
         box.type = "checkbox";
@@ -163,13 +236,44 @@ export function Media(p) {
       img.src = src;
     },
   );
+  let stamp,
+    busy = false;
+  const watch = setInterval(async () => {
+    if (disposed || p.doc?.kind !== "Excalidraw" || busy) return;
+    busy = true;
+    try {
+      const next = await call("changed", { path: p.doc.path });
+      if (stamp && stamp !== next) await p.page(0);
+      stamp = next;
+    } catch (e) {
+      p.notify(e.message);
+    } finally {
+      busy = false;
+    }
+  }, 1500);
   onCleanup(() => {
+    clearInterval(watch);
     disposed = true;
     renderer?.release();
   });
   return (
     <div class="media">
       <div class="bar">
+        {p.doc.kind === "Excalidraw" && (
+          <>
+            <button
+              onClick={async () => {
+                await navigator.clipboard.writeText(
+                  await call("mcp", { path: p.doc.path }),
+                );
+                p.notify("MCP configuration copied");
+              }}
+            >
+              Copy MCP config
+            </button>
+            <button onClick={() => p.page(0)}>Refresh</button>
+          </>
+        )}
         {p.doc.count > 1 && (
           <>
             <button disabled={!p.doc.index} onClick={() => p.page(-1)}>

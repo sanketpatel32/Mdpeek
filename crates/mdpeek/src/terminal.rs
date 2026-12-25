@@ -834,7 +834,10 @@ fn paint_grid(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        CellIterator, Engine, GridSize, Keystroke, Mode, Ordering, PathBuf, PointCoordinate,
+        RowIterator, ScrollViewport, Selection, ShellSession, TerminalInput, VtPoint, key_sequence,
+    };
     use ghostty_vt::fmt::{Formatter, FormatterOptions};
 
     const SIZE: GridSize = GridSize {

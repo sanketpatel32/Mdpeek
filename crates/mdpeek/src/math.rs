@@ -140,7 +140,7 @@ fn render_math_text(source: &str, inline: bool, font_size: f32, color: Hsla) -> 
         .into_any_element()
 }
 
-fn prettify_math_source(source: &str) -> String {
+pub(crate) fn prettify_math_source(source: &str) -> String {
     let mut out = source.split_whitespace().collect::<Vec<_>>().join(" ");
     for (from, to) in [
         (r"\alpha", "α"),
