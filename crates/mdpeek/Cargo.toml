@@ -26,7 +26,8 @@ calamine = { version = "0.40", features = ["chrono"] }
 zip = { version = "9.1", default-features = false }
 image = "0.25"
 kamadak-exif = "0.6"
-alacritty_terminal = { version = "0.26", default-features = false }
+ghostty-vt = { version = "0.9", default-features = false }
+portable-pty = "0.9"
 async-channel = "2"
 async-lock = "3"
 hayro = "0.10"

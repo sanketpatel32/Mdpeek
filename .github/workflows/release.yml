@@ -51,6 +51,12 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Install Zig for libghostty-vt
+        if: runner.os == 'Linux'
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: |

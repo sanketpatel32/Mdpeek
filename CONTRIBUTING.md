@@ -11,13 +11,14 @@ For an on-demand CircleCI build, open the MDpeek project, choose **Trigger Pipel
 For a signed installer, use the [release workflow](https://github.com/sanketpatel32/Mdpeek/actions/workflows/release.yml) triggered by a version tag. The steps below are for local development.
 
 1. Install a current stable Rust toolchain with `rustfmt` and `clippy`.
-2. Install platform dependencies required by GPUI. On Debian/Ubuntu:
+2. The terminal uses native libghostty-vt. On Linux, install Zig 0.17.x on your PATH for the source build. Windows x64 MSVC and macOS use checksum-verified prebuilt static libraries. Cargo selects rust-lld on Windows x64. The first build needs network access to the Ghostty release files.
+3. Install platform dependencies required by GPUI. On Debian/Ubuntu:
 
    ```bash
    sudo apt-get install libxkbcommon-x11-dev libwayland-dev libxkbcommon-dev
    ```
 
-3. Run the app:
+4. Run the app:
 
    ```bash
    cargo run -p mdpeek

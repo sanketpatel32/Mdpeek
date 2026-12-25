@@ -7,25 +7,22 @@ use std::{
     },
 };
 
-#[cfg(unix)]
-use std::os::fd::{AsRawFd as _, RawFd};
-
-use alacritty_terminal::{
-    event::{Event, EventListener, WindowSize},
-    event_loop::{EventLoop, EventLoopSender, Msg},
-    grid::{Dimensions, Scroll},
-    index::{Column, Line, Point as CellPoint, Side},
-    selection::{Selection, SelectionType},
-    sync::FairMutex,
-    term::{Config, Term, TermMode, cell::Flags, color::COUNT},
-    tty,
-    vte::ansi::{Color, CursorShape, NamedColor, Rgb},
+mod shell;
+use ghostty_vt::{
+    Event as VtEvent, RenderState, Terminal, TerminalOptions,
+    render::{CellIterator, CursorVisualStyle, RowIterator},
+    screen::{CellWide, TrackedGridRef},
+    selection::{FormatOptions, Selection},
+    style::{RgbColor, Style, Underline},
+    terminal::{ClipboardWritePolicy, Mode, Point as VtPoint, PointCoordinate, ScrollViewport},
 };
 use gpui_kit::{
     component::{ActiveTheme as _, h_flex, v_flex},
     prelude::FluentBuilder as _,
     *,
 };
+use shell::ShellSession;
+use std::{cell::RefCell, sync::mpsc};
 
 const FONT_SIZE: Pixels = px(13.);
 const LINE_HEIGHT: Pixels = px(18.);
@@ -38,160 +35,106 @@ const ANSI: [u32; 16] = [
 const CWD_PREFIX: &str = "mdpeek:cwd:";
 
 struct TerminalEvents {
-    repaint: async_channel::Sender<()>,
-    sender: Mutex<Option<EventLoopSender>>,
-    dimensions: Mutex<WindowSize>,
+    input: mpsc::Sender<Vec<u8>>,
     cwd: Mutex<PathBuf>,
     exited: AtomicBool,
 }
 
-#[derive(Clone)]
-struct EventProxy(Arc<TerminalEvents>);
-
-impl EventListener for EventProxy {
-    fn send_event(&self, event: Event) {
-        let state = &self.0;
-        let reply = match event {
-            Event::PtyWrite(text) => Some(text),
-            Event::ColorRequest(index, format) => {
-                let [_, r, g, b] = palette(index).to_be_bytes();
-                Some(format(Rgb { r, g, b }))
-            }
-            Event::TextAreaSizeRequest(format) => Some(format(*state.dimensions.lock().unwrap())),
-            Event::Title(title) => {
-                if let Some(path) = title.strip_prefix(CWD_PREFIX) {
-                    let path = PathBuf::from(path);
-                    if local_cwd(&path) {
-                        *state.cwd.lock().unwrap() = path;
-                    }
-                }
-                None
-            }
-            Event::Exit => {
-                state.exited.store(true, Ordering::Relaxed);
-                let _ = state.repaint.try_send(());
-                None
-            }
-            Event::Wakeup | Event::CursorBlinkingChange => {
-                let _ = state.repaint.try_send(());
-                None
-            }
-            // The shell may respond to terminal queries, but clipboard access
-            // requires an explicit copy or paste gesture in the application.
-            _ => None,
-        };
-        if let Some(reply) = reply
-            && let Some(sender) = state.sender.lock().unwrap().as_ref()
-        {
-            let _ = sender.send(Msg::Input(reply.into_bytes().into()));
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct GridSize(WindowSize);
-
-impl Dimensions for GridSize {
-    fn total_lines(&self) -> usize {
-        self.screen_lines()
-    }
-
-    fn screen_lines(&self) -> usize {
-        self.0.num_lines.into()
-    }
-
-    fn columns(&self) -> usize {
-        self.0.num_cols.into()
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct GridSize {
+    rows: u16,
+    cols: u16,
+    cell_width: u16,
+    cell_height: u16,
 }
 
 impl GridSize {
     fn fit(bounds: Bounds<Pixels>, cell_width: Pixels) -> Self {
-        Self(WindowSize {
-            num_lines: (bounds.size.height / LINE_HEIGHT).floor().clamp(1., 400.) as u16,
-            num_cols: (bounds.size.width / cell_width).floor().clamp(2., 600.) as u16,
+        Self {
+            rows: (bounds.size.height / LINE_HEIGHT).floor().clamp(1., 400.) as u16,
+            cols: (bounds.size.width / cell_width).floor().clamp(2., 600.) as u16,
             cell_width: f32::from(cell_width).round() as u16,
             cell_height: f32::from(LINE_HEIGHT) as u16,
-        })
-    }
-
-    fn matches(self, other: Self) -> bool {
-        let a = self.0;
-        let b = other.0;
-        (a.num_lines, a.num_cols, a.cell_width, a.cell_height)
-            == (b.num_lines, b.num_cols, b.cell_width, b.cell_height)
+        }
     }
 }
 
-type Terminal = Arc<FairMutex<Term<EventProxy>>>;
-
-struct ShellSession {
-    events: EventProxy,
-    #[cfg(unix)]
-    pid: u32,
-    #[cfg(unix)]
-    pty_fd: RawFd,
+// Ghostty handles are thread-local. Only PTY bytes cross the UI thread boundary.
+struct Engine {
+    vt: Terminal,
+    render: RefCell<RenderState>,
+    events: Arc<TerminalEvents>,
 }
 
-impl ShellSession {
-    fn start(
-        term: Terminal,
-        events: EventProxy,
-        cwd: PathBuf,
+impl Engine {
+    fn new(
         size: GridSize,
-    ) -> std::io::Result<Self> {
-        let options = tty::Options {
-            working_directory: cwd
-                .is_dir()
-                .then_some(cwd)
-                .or_else(|| std::env::home_dir().filter(|home| home.is_dir())),
-            drain_on_exit: true,
-            env: [
-                ("TERM".into(), "xterm-256color".into()),
-                ("COLORTERM".into(), "truecolor".into()),
-            ]
-            .into(),
-            #[cfg(windows)]
-            shell: Some(powershell()),
-            #[cfg(not(windows))]
-            shell: None,
-            #[cfg(windows)]
-            escape_args: true,
+        cwd: PathBuf,
+    ) -> ghostty_vt::error::Result<(Self, mpsc::Receiver<Vec<u8>>)> {
+        let mut vt = Terminal::new(TerminalOptions {
+            cols: size.cols,
+            rows: size.rows,
+            ..Default::default()
+        })?;
+        vt.set_clipboard_write_policy(ClipboardWritePolicy::Deny);
+        let color = |value: u32| {
+            let [_, r, g, b] = value.to_be_bytes();
+            RgbColor { r, g, b }
         };
-        let pty = tty::new(&options, size.0, 0)?;
-        #[cfg(unix)]
-        let pid = pty.child().id();
-        #[cfg(unix)]
-        let pty_fd = pty.file().as_raw_fd();
-        let event_loop = EventLoop::new(term, events.clone(), pty, true, false)?;
-        *events.0.sender.lock().unwrap() = Some(event_loop.channel());
-        event_loop.spawn();
-        Ok(Self {
-            events,
-            #[cfg(unix)]
-            pid,
-            #[cfg(unix)]
-            pty_fd,
-        })
+        let mut palette = vt.default_color_palette()?;
+        palette.0[..16].copy_from_slice(&ANSI.map(color));
+        vt.set_default_color_palette(Some(palette))?;
+        vt.set_default_fg_color(Some(color(FOREGROUND)))?;
+        vt.set_default_bg_color(Some(color(BACKGROUND)))?;
+        let (input, rx) = mpsc::channel();
+        let mut engine = Self {
+            vt,
+            render: RefCell::new(RenderState::new()?),
+            events: Arc::new(TerminalEvents {
+                input,
+                cwd: Mutex::new(cwd),
+                exited: AtomicBool::new(false),
+            }),
+        };
+        engine.resize(size)?;
+        Ok((engine, rx))
     }
-}
 
-#[cfg(windows)]
-fn powershell() -> tty::Shell {
-    let root = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let path = root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let mut args = vec!["-NoLogo".into()];
-    if cfg!(test) {
-        args.push("-NoProfile".into());
+    fn resize(&mut self, size: GridSize) -> ghostty_vt::error::Result<()> {
+        self.vt.resize(
+            size.cols,
+            size.rows,
+            size.cell_width.into(),
+            size.cell_height.into(),
+        )
     }
-    args.extend([
-        "-NoExit".into(),
-        "-Command".into(),
-        POWERSHELL_PROMPT.into(),
-    ]);
-    tty::Shell::new(format!("\"{}\"", path.display()), args)
+
+    fn write(&mut self, bytes: &[u8]) {
+        self.vt.vt_write(bytes);
+        for event in self.vt.events() {
+            match event {
+                VtEvent::PtyWrite(reply) => {
+                    let _ = self.events.input.send(reply);
+                }
+                VtEvent::TitleChanged(title) => {
+                    if let Some(path) = title.strip_prefix(CWD_PREFIX).map(PathBuf::from)
+                        && local_cwd(&path)
+                    {
+                        *self.events.cwd.lock().unwrap() = path;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        let text = self
+            .vt
+            .format_selection_alloc(FormatOptions::new().with_unwrap(true).with_trim(true))
+            .ok()??;
+        Some(String::from_utf8_lossy(&text).into_owned())
+    }
 }
 
 fn local_cwd(path: &std::path::Path) -> bool {
@@ -206,74 +149,6 @@ fn local_cwd(path: &std::path::Path) -> bool {
     }
     #[cfg(not(windows))]
     path.is_absolute()
-}
-
-#[cfg(target_os = "linux")]
-fn process_cwd(pid: u32) -> Option<PathBuf> {
-    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
-}
-
-#[cfg(target_os = "macos")]
-fn process_cwd(pid: u32) -> Option<PathBuf> {
-    use std::{ffi::OsStr, mem::size_of, os::unix::ffi::OsStrExt as _, slice};
-
-    let mut info = unsafe { std::mem::zeroed::<libc::proc_vnodepathinfo>() };
-    let size = size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
-    // SAFETY: The buffer is writable and sized for PROC_PIDVNODEPATHINFO.
-    let written = unsafe {
-        libc::proc_pidinfo(
-            pid as libc::c_int,
-            libc::PROC_PIDVNODEPATHINFO,
-            0,
-            (&mut info as *mut libc::proc_vnodepathinfo).cast(),
-            size,
-        )
-    };
-    if written != size {
-        return None;
-    }
-    // SAFETY: libc stores the path as MAXPATHLEN contiguous bytes behind the nested-array type.
-    let bytes = unsafe {
-        slice::from_raw_parts(
-            info.pvi_cdir.vip_path.as_ptr().cast::<u8>(),
-            libc::MAXPATHLEN as usize,
-        )
-    };
-    let end = bytes.iter().position(|&byte| byte == 0)?;
-    let path = PathBuf::from(OsStr::from_bytes(&bytes[..end]));
-    path.is_absolute().then_some(path)
-}
-
-#[cfg(unix)]
-fn shell_cwd(pty_fd: RawFd, shell_pid: u32) -> Option<PathBuf> {
-    let foreground = unsafe { libc::tcgetpgrp(pty_fd) };
-    if foreground > 0
-        && let Some(path) = process_cwd(foreground as u32)
-    {
-        return Some(path);
-    }
-    process_cwd(shell_pid)
-}
-
-#[cfg(windows)]
-const POWERSHELL_PROMPT: &str = r#"
-$global:MdpeekOriginalPrompt = (Get-Command prompt).ScriptBlock
-function global:prompt {
-    $original = & $global:MdpeekOriginalPrompt
-    $location = $ExecutionContext.SessionState.Path.CurrentLocation
-    if ($location.Provider.Name -eq 'FileSystem' -and $location.ProviderPath -match '^[A-Za-z]:\\') {
-        [Console]::Write(([string][char]27 + ']2;mdpeek:cwd:' + $location.ProviderPath + [char]7))
-    }
-    $original
-}
-"#;
-
-impl Drop for ShellSession {
-    fn drop(&mut self) {
-        if let Some(sender) = self.events.0.sender.lock().unwrap().take() {
-            let _ = sender.send(Msg::Shutdown);
-        }
-    }
 }
 
 enum TerminalState {
@@ -295,12 +170,12 @@ impl TerminalInput {
         }
     }
 
-    fn into_bytes(self, mode: TermMode) -> Vec<u8> {
+    fn into_bytes(self, bracketed: bool) -> Vec<u8> {
         match self {
             Self::Keys(text) => text.into_bytes(),
             Self::Paste(text) => {
                 let text = text.replace(['\x1b', '\x03', '\0'], "");
-                if mode.contains(TermMode::BRACKETED_PASTE) {
+                if bracketed {
                     format!("\x1b[200~{text}\x1b[201~").into_bytes()
                 } else {
                     text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
@@ -313,13 +188,12 @@ impl TerminalInput {
 pub struct TerminalPane {
     focus: FocusHandle,
     initial_cwd: PathBuf,
-    terminal: Option<Terminal>,
+    terminal: Option<Engine>,
     state: TerminalState,
     layout: Option<(Bounds<Pixels>, Pixels)>,
     grid_size: Option<GridSize>,
-    events: Option<EventProxy>,
     pending_input: Vec<TerminalInput>,
-    selecting: bool,
+    anchor: Option<TrackedGridRef>,
     marked: String,
 }
 
@@ -332,105 +206,113 @@ impl TerminalPane {
             state: TerminalState::Idle,
             layout: None,
             grid_size: None,
-            events: None,
             pending_input: Vec::new(),
-            selecting: false,
+            anchor: None,
             marked: String::new(),
         }
     }
 
     pub fn cwd(&self) -> PathBuf {
+        let Some(engine) = &self.terminal else {
+            return self.initial_cwd.clone();
+        };
         #[cfg(unix)]
         if let TerminalState::Running(session) = &self.state
-            && !session.events.0.exited.load(Ordering::Relaxed)
-            && let Some(path) = shell_cwd(session.pty_fd, session.pid)
+            && !engine.events.exited.load(Ordering::Acquire)
+            && let Some(path) = session.cwd()
         {
-            *session.events.0.cwd.lock().unwrap() = path.clone();
+            *engine.events.cwd.lock().unwrap() = path.clone();
             return path;
         }
-        self.events
-            .as_ref()
-            .map(|events| events.0.cwd.lock().unwrap().clone())
-            .unwrap_or_else(|| self.initial_cwd.clone())
+        engine.events.cwd.lock().unwrap().clone()
     }
 
     fn set_layout(&mut self, bounds: Bounds<Pixels>, cell_width: Pixels, cx: &mut Context<Self>) {
         self.layout = Some((bounds, cell_width));
         let size = GridSize::fit(bounds, cell_width);
-        if let Some(current) = self.grid_size
-            && current.matches(size)
+        if self.grid_size == Some(size) {
+            return;
+        }
+        if let Some(engine) = &mut self.terminal
+            && let Err(error) = engine.resize(size)
         {
+            self.state = TerminalState::Failed(error.to_string());
+            cx.notify();
             return;
         }
         self.grid_size = Some(size);
-        if let Some(term) = &self.terminal {
-            term.lock().resize(size);
-        }
-        if let Some(events) = &self.events {
-            *events.0.dimensions.lock().unwrap() = size.0;
-            if let Some(sender) = events.0.sender.lock().unwrap().as_ref() {
-                let _ = sender.send(Msg::Resize(size.0));
-            }
-        }
-        if matches!(self.state, TerminalState::Idle) {
-            self.start(size, cx);
+        match &self.state {
+            TerminalState::Running(session) => session.resize(size),
+            TerminalState::Idle => self.start(size, cx),
+            _ => {}
         }
         cx.notify();
     }
 
     fn start(&mut self, size: GridSize, cx: &mut Context<Self>) {
-        let (repaint, output) = async_channel::bounded(1);
         let cwd = self.cwd();
-        let events = EventProxy(Arc::new(TerminalEvents {
-            repaint,
-            sender: Mutex::new(None),
-            dimensions: Mutex::new(size.0),
-            cwd: Mutex::new(cwd.clone()),
-            exited: AtomicBool::new(false),
-        }));
-        let term = Arc::new(FairMutex::new(Term::new(
-            Config::default(),
-            &size,
-            events.clone(),
-        )));
-        self.terminal = Some(term.clone());
-        self.events = Some(events.clone());
-        self.state = TerminalState::Starting;
-        let start = cx
-            .background_executor()
-            .spawn(async move { ShellSession::start(term, events, cwd, size) });
-        cx.spawn(async move |this, cx| {
-            let session = start.await;
-            if this
-                .update(cx, |this, cx| {
-                    this.state = match session {
-                        Ok(session) => TerminalState::Running(session),
-                        Err(error) => TerminalState::Failed(error.to_string()),
-                    };
-                    // A layout update can land before the backend installs its sender.
-                    if let (Some(events), Some(current)) = (&this.events, this.grid_size)
-                        && !size.matches(current)
-                        && let Some(sender) = events.0.sender.lock().unwrap().as_ref()
-                    {
-                        let _ = sender.send(Msg::Resize(current.0));
-                    }
-                    let pending = std::mem::take(&mut this.pending_input);
-                    if matches!(this.state, TerminalState::Running(_)) {
-                        for input in pending {
-                            this.send(input, cx);
-                        }
-                    }
-                    cx.notify();
-                })
-                .is_err()
-            {
+        let (engine, input) = match Engine::new(size, cwd.clone()) {
+            Ok(pair) => pair,
+            Err(error) => {
+                self.state = TerminalState::Failed(error.to_string());
                 return;
             }
-            while output.recv().await.is_ok() {
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+        };
+        let events = engine.events.clone();
+        self.terminal = Some(engine);
+        self.state = TerminalState::Starting;
+        let (output, rx) = async_channel::bounded::<Vec<u8>>(16);
+        // Drain output even during startup so ConPTY can query the cursor.
+        cx.spawn(async move |this, cx| {
+            loop {
+                let bytes = rx.recv().await;
+                let closed = bytes.is_err();
+                if this
+                    .update(cx, |this, cx| {
+                        if let Ok(bytes) = bytes
+                            && let Some(engine) = &mut this.terminal
+                        {
+                            engine.write(&bytes);
+                            for _ in 0..3 {
+                                let Ok(bytes) = rx.try_recv() else { break };
+                                engine.write(&bytes);
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                    || closed
+                {
                     break;
                 }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1))
+                    .await;
             }
+        })
+        .detach();
+        let start = cx
+            .background_executor()
+            .spawn(async move { ShellSession::start(output, events, input, cwd, size) });
+        cx.spawn(async move |this, cx| {
+            let session = start.await;
+            let _ = this.update(cx, |this, cx| {
+                this.state = match session {
+                    Ok(session) => {
+                        if let Some(current) = this.grid_size
+                            && current != size
+                        {
+                            session.resize(current);
+                        }
+                        TerminalState::Running(session)
+                    }
+                    Err(error) => TerminalState::Failed(error.to_string()),
+                };
+                for input in std::mem::take(&mut this.pending_input) {
+                    this.send(input, cx);
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -444,25 +326,18 @@ impl TerminalPane {
                 return;
             }
             TerminalState::Failed(_) => return,
-            TerminalState::Running(session) => {
-                let bytes = input.into_bytes(self.mode());
-                if let Some(sender) = session.events.0.sender.lock().unwrap().as_ref() {
-                    let _ = sender.send(Msg::Input(bytes.into()));
-                }
-            }
+            TerminalState::Running(_) => {}
         }
-        if let Some(terminal) = &self.terminal {
-            let mut terminal = terminal.lock();
-            terminal.selection = None;
-            terminal.scroll_display(Scroll::Bottom);
+        if let Some(engine) = &mut self.terminal
+            && !engine.events.exited.load(Ordering::Acquire)
+        {
+            let bytes = input.into_bytes(engine.vt.mode(Mode::BRACKETED_PASTE).unwrap_or(false));
+            let _ = engine.events.input.send(bytes);
+            self.anchor = None;
+            let _ = engine.vt.set_selection(None);
+            engine.vt.scroll_viewport(ScrollViewport::Bottom);
+            cx.notify();
         }
-        cx.notify();
-    }
-
-    fn mode(&self) -> TermMode {
-        self.terminal
-            .as_ref()
-            .map_or(TermMode::empty(), |terminal| *terminal.lock().mode())
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -470,10 +345,7 @@ impl TerminalPane {
         let modifiers = key.modifiers;
         if (modifiers.control && modifiers.shift) || modifiers.platform {
             if key.key == "c" {
-                let selected = self
-                    .terminal
-                    .as_ref()
-                    .and_then(|term| term.lock().selection_to_string());
+                let selected = self.terminal.as_ref().and_then(Engine::selected_text);
                 if let Some(text) = selected {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
@@ -488,7 +360,11 @@ impl TerminalPane {
                 return;
             }
         }
-        if let Some(sequence) = key_sequence(key, self.mode()) {
+        let application_cursor = self
+            .terminal
+            .as_ref()
+            .is_some_and(|engine| engine.vt.mode(Mode::DECCKM).unwrap_or(false));
+        if let Some(sequence) = key_sequence(key, application_cursor) {
             self.send(TerminalInput::Keys(sequence), cx);
             window.prevent_default();
             cx.stop_propagation();
@@ -499,25 +375,23 @@ impl TerminalPane {
         let (Some((bounds, width)), Some(terminal)) = (self.layout, &self.terminal) else {
             return;
         };
-        let mut terminal = terminal.lock();
-        let x = (position.x - bounds.origin.x) / width;
-        let y = (position.y - bounds.origin.y) / LINE_HEIGHT;
-        let line = (y.floor() as i32).clamp(0, terminal.screen_lines() as i32 - 1);
-        let column = (x.floor() as usize).min(terminal.columns() - 1);
-        let side = if x >= column as f32 + 0.5 {
-            Side::Right
-        } else {
-            Side::Left
-        };
-        let point = CellPoint::new(
-            Line(line - terminal.grid().display_offset() as i32),
-            Column(column),
-        );
+        let Some(size) = self.grid_size else { return };
+        let vt = &terminal.vt;
+        let x = ((position.x - bounds.origin.x) / width)
+            .floor()
+            .clamp(0., f32::from(size.cols - 1)) as u16;
+        let y = ((position.y - bounds.origin.y) / LINE_HEIGHT)
+            .floor()
+            .clamp(0., f32::from(size.rows - 1)) as u32;
+        let point = VtPoint::Viewport(PointCoordinate { x, y });
         if start {
-            terminal.selection = Some(Selection::new(SelectionType::Simple, point, side));
-            self.selecting = true;
-        } else if let Some(selection) = &mut terminal.selection {
-            selection.update(point, side);
+            self.anchor = vt.track_grid_ref(point).ok();
+            let _ = vt.set_selection(None);
+        } else if let Some(anchor) = &self.anchor
+            && let Ok(Some(first)) = anchor.snapshot(vt)
+            && let Ok(last) = vt.grid_ref(point)
+        {
+            let _ = vt.set_selection(Some(&Selection::new(first, last, false)));
         }
         cx.notify();
     }
@@ -543,7 +417,12 @@ impl Render for TerminalPane {
         let status = match &self.state {
             TerminalState::Idle | TerminalState::Starting => Some("Starting shell…".to_owned()),
             TerminalState::Failed(error) => Some(format!("Could not start shell. {error}")),
-            TerminalState::Running(session) if session.events.0.exited.load(Ordering::Relaxed) => {
+            TerminalState::Running(_)
+                if self
+                    .terminal
+                    .as_ref()
+                    .is_some_and(|engine| engine.events.exited.load(Ordering::Acquire)) =>
+            {
                 Some("Shell exited".into())
             }
             TerminalState::Running(_) => None,
@@ -568,18 +447,18 @@ impl Render for TerminalPane {
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                if this.selecting && event.pressed_button == Some(MouseButton::Left) {
+                if this.anchor.is_some() && event.pressed_button == Some(MouseButton::Left) {
                     this.select(event.position, false, cx);
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, _| {
-                    this.selecting = false;
+                    this.anchor = None;
                 }),
             )
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                if let Some(terminal) = &this.terminal {
+                if let Some(terminal) = &mut this.terminal {
                     let lines = event.delta.pixel_delta(LINE_HEIGHT).y / LINE_HEIGHT;
                     if lines == 0. {
                         return;
@@ -589,7 +468,9 @@ impl Render for TerminalPane {
                     } else {
                         lines as i32
                     };
-                    terminal.lock().scroll_display(Scroll::Delta(lines));
+                    terminal
+                        .vt
+                        .scroll_viewport(ScrollViewport::Delta(-(lines as isize)));
                     cx.notify();
                     cx.stop_propagation();
                 }
@@ -609,9 +490,9 @@ impl Render for TerminalPane {
                         let Some(pane) = weak.upgrade() else { return };
                         let view = pane.read(cx);
                         let focus = view.focus.clone();
-                        if let Some(terminal) = view.terminal.clone() {
-                            paint_grid(
-                                &terminal.lock(),
+                        if let Some(terminal) = &view.terminal {
+                            let _ = paint_grid(
+                                terminal,
                                 bounds,
                                 cell_width,
                                 &text_font,
@@ -704,12 +585,11 @@ impl EntityInputHandler for TerminalPane {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let width = self.layout?.1;
-        let term = self.terminal.as_ref()?.lock();
-        let cursor = term.renderable_content().cursor.point;
+        let vt = &self.terminal.as_ref()?.vt;
         let origin = bounds.origin
             + point(
-                width * cursor.column.0 as f32,
-                LINE_HEIGHT * cursor.line.0.max(0) as f32,
+                width * f32::from(vt.cursor_x().ok()?),
+                LINE_HEIGHT * f32::from(vt.cursor_y().ok()?),
             );
         Some(Bounds::new(origin, size(width, LINE_HEIGHT)))
     }
@@ -724,7 +604,7 @@ impl EntityInputHandler for TerminalPane {
     }
 }
 
-fn key_sequence(key: &Keystroke, mode: TermMode) -> Option<String> {
+fn key_sequence(key: &Keystroke, application_cursor: bool) -> Option<String> {
     let modifiers = key.modifiers;
     if modifiers.platform {
         return None;
@@ -746,7 +626,7 @@ fn key_sequence(key: &Keystroke, mode: TermMode) -> Option<String> {
     if let Some(final_byte) = cursor {
         return Some(if modifier != 1 {
             format!("\x1b[1;{modifier}{final_byte}")
-        } else if mode.contains(TermMode::APP_CURSOR) {
+        } else if application_cursor {
             format!("\x1bO{final_byte}")
         } else {
             format!("\x1b[{final_byte}")
@@ -806,44 +686,26 @@ fn key_sequence(key: &Keystroke, mode: TermMode) -> Option<String> {
     Some(sequence)
 }
 
-fn palette(index: usize) -> u32 {
-    match index {
-        0..=15 => ANSI[index],
-        16..=231 => {
-            let levels = [0, 95, 135, 175, 215, 255];
-            let index = index - 16;
-            (levels[index / 36] << 16) | (levels[index / 6 % 6] << 8) | levels[index % 6]
-        }
-        232..=255 => (8 + (index as u32 - 232) * 10) * 0x010101,
-        257 => BACKGROUND,
-        _ => FOREGROUND,
-    }
-}
-
 fn paint_grid(
-    terminal: &Term<EventProxy>,
+    terminal: &Engine,
     bounds: Bounds<Pixels>,
     width: Pixels,
     font: &Font,
     focused: bool,
     window: &mut Window,
     cx: &mut App,
-) {
-    let content = terminal.renderable_content();
-    let selection = content.selection;
-    let cursor = content.cursor;
-    let offset = content.display_offset as i32;
-    let color = |color: Color| match color {
-        Color::Spec(color) => u32::from_be_bytes([0, color.r, color.g, color.b]),
-        Color::Named(name) => indexed_color(content.colors, name as usize),
-        Color::Indexed(index) => indexed_color(content.colors, index.into()),
-    };
-    let text_style = |flags: Flags, color: u32, len| {
+) -> ghostty_vt::error::Result<()> {
+    let mut render = terminal.render.borrow_mut();
+    let content = render.update(&terminal.vt)?;
+    let cursor = content.cursor()?;
+    let colors = content.colors()?;
+    let color = |c: RgbColor| u32::from_be_bytes([0, c.r, c.g, c.b]);
+    let text_style = |flags: Style, color: u32, len| {
         let mut font = font.clone();
-        if flags.contains(Flags::BOLD) {
+        if flags.bold {
             font.weight = FontWeight::BOLD;
         }
-        if flags.contains(Flags::ITALIC) {
+        if flags.italic {
             font.style = FontStyle::Italic;
         }
         TextRun {
@@ -851,19 +713,17 @@ fn paint_grid(
             font,
             color: rgb(color).into(),
             background_color: None,
-            underline: flags
-                .intersects(Flags::ALL_UNDERLINES)
-                .then_some(UnderlineStyle {
-                    thickness: px(1.),
-                    color: None,
-                    wavy: false,
-                }),
+            underline: (flags.underline != Underline::None).then_some(UnderlineStyle {
+                thickness: px(1.),
+                color: None,
+                wavy: false,
+            }),
             strikethrough: None,
         }
     };
     let mut text = String::new();
     let mut run_position = None;
-    let mut run_flags = Flags::empty();
+    let mut run_flags = None;
     let mut run_color = FOREGROUND;
     let mut run_end = 0;
     let paint_text =
@@ -877,128 +737,155 @@ fn paint_grid(
                 let _ = shaped.paint(origin, LINE_HEIGHT, TextAlign::Left, None, window, cx);
             }
         };
-    for cell in content.display_iter {
-        let position = cell.point;
-        let row = (position.line.0 + offset) as usize;
-        let col = position.column.0;
-        let origin = bounds.origin + point(width * col as f32, LINE_HEIGHT * row as f32);
-        let mut fg = color(cell.fg);
-        let mut bg = color(cell.bg);
-        if cell.flags.contains(Flags::INVERSE) {
-            std::mem::swap(&mut fg, &mut bg);
-        }
-        if selection.is_some_and(|selection| selection.contains(position)) {
-            bg = 0x345477;
-            fg = 0xffffff;
-        }
-        let is_cursor = focused && position == cursor.point && cursor.shape != CursorShape::Hidden;
-        if is_cursor && cursor.shape == CursorShape::Block {
-            bg = FOREGROUND;
-            fg = BACKGROUND;
-        }
-        if bg != BACKGROUND {
-            window.paint_quad(fill(Bounds::new(origin, size(width, LINE_HEIGHT)), rgb(bg)));
-        }
-        if is_cursor {
-            let cursor_bounds = match cursor.shape {
-                CursorShape::Beam => Some(Bounds::new(origin, size(px(1.5), LINE_HEIGHT))),
-                CursorShape::Underline => Some(Bounds::new(
-                    origin + point(px(0.), LINE_HEIGHT - px(2.)),
-                    size(width, px(2.)),
-                )),
-                _ => None,
-            };
-            if let Some(cursor_bounds) = cursor_bounds {
-                window.paint_quad(fill(cursor_bounds, rgb(FOREGROUND)));
+    let mut rows = RowIterator::new()?;
+    let mut cells = CellIterator::new()?;
+    let mut rows = rows.update(&content)?;
+    let mut glyph = String::new();
+    while let Some(line) = rows.next() {
+        let row = line.viewport_y()?;
+        let mut cells = cells.update(line)?;
+        for col in 0..content.cols()? {
+            let Some(cell) = cells.next() else { break };
+            let origin = bounds.origin + point(width * f32::from(col), LINE_HEIGHT * row as f32);
+            let flags = cell.style()?;
+            let mut fg = color(cell.fg_color()?.unwrap_or(colors.foreground));
+            let mut bg = color(cell.bg_color()?.unwrap_or(colors.background));
+            if flags.inverse {
+                std::mem::swap(&mut fg, &mut bg);
             }
-        }
-        let drawable = !cell
-            .flags
-            .intersects(Flags::HIDDEN | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
-        let standalone = !cell.c.is_ascii()
-            || cell.zerowidth().is_some()
-            || cell.flags.contains(Flags::WIDE_CHAR);
-        if let Some((origin, previous_row)) = run_position
-            && (!drawable
-                || standalone
-                || previous_row != row
-                || run_end != col
-                || run_flags != cell.flags
-                || run_color != fg)
-        {
-            paint_text(&mut text, origin, run_flags, run_color, window, cx);
-            run_position = None;
-        }
-        if !drawable
-            || (run_position.is_none()
-                && cell.c == ' '
-                && !cell.flags.intersects(Flags::ALL_UNDERLINES))
-        {
-            continue;
-        }
-        text.push(cell.c);
-        text.extend(cell.zerowidth().into_iter().flatten());
-        if standalone {
-            // Wide glyphs and font fallback must not shift the next cell.
-            paint_text(&mut text, origin, cell.flags, fg, window, cx);
-        } else {
-            run_position.get_or_insert((origin, row));
-            run_flags = cell.flags;
-            run_color = fg;
-            run_end = col + 1;
+            if cell.is_selected()? {
+                bg = 0x345477;
+                fg = 0xffffff;
+            }
+            let is_cursor = focused
+                && cursor.visible
+                && cursor
+                    .viewport
+                    .is_some_and(|p| p.x == col && i32::from(p.y) == row);
+            if is_cursor && cursor.visual_style == CursorVisualStyle::Block {
+                bg = FOREGROUND;
+                fg = BACKGROUND;
+            }
+            if bg != BACKGROUND {
+                window.paint_quad(fill(Bounds::new(origin, size(width, LINE_HEIGHT)), rgb(bg)));
+            }
+            if is_cursor {
+                let cursor_bounds = match cursor.visual_style {
+                    CursorVisualStyle::Bar => Some(Bounds::new(origin, size(px(1.5), LINE_HEIGHT))),
+                    CursorVisualStyle::Underline => Some(Bounds::new(
+                        origin + point(px(0.), LINE_HEIGHT - px(2.)),
+                        size(width, px(2.)),
+                    )),
+                    _ => None,
+                };
+                if let Some(cursor_bounds) = cursor_bounds {
+                    window.paint_quad(fill(cursor_bounds, rgb(FOREGROUND)));
+                }
+            }
+            let wide = cell.raw_cell()?.wide()?;
+            let drawable =
+                !flags.invisible && !matches!(wide, CellWide::SpacerTail | CellWide::SpacerHead);
+            glyph.clear();
+            if drawable {
+                cell.graphemes_utf8(&mut glyph)?;
+            }
+            if glyph.is_empty() {
+                glyph.push(' ');
+            }
+            let standalone = glyph.len() != 1 || wide == CellWide::Wide;
+            if let Some((origin, previous_row)) = run_position
+                && (!drawable
+                    || standalone
+                    || previous_row != row
+                    || run_end != col
+                    || run_flags != Some(flags)
+                    || run_color != fg)
+            {
+                paint_text(&mut text, origin, run_flags.unwrap(), run_color, window, cx);
+                run_position = None;
+            }
+            if !drawable
+                || (run_position.is_none() && glyph == " " && flags.underline == Underline::None)
+            {
+                continue;
+            }
+            text.push_str(&glyph);
+            if standalone {
+                // Wide glyphs and font fallback must not shift the next cell.
+                paint_text(&mut text, origin, flags, fg, window, cx);
+            } else {
+                run_position.get_or_insert((origin, row));
+                run_flags = Some(flags);
+                run_color = fg;
+                run_end = col + 1;
+            }
         }
     }
     if let Some((origin, _)) = run_position {
-        paint_text(&mut text, origin, run_flags, run_color, window, cx);
+        paint_text(&mut text, origin, run_flags.unwrap(), run_color, window, cx);
     }
-}
-
-fn indexed_color(colors: &alacritty_terminal::term::color::Colors, index: usize) -> u32 {
-    if index < COUNT
-        && let Some(Rgb { r, g, b }) = colors[index]
-    {
-        return u32::from_be_bytes([0, r, g, b]);
-    }
-    if index == NamedColor::Background as usize {
-        BACKGROUND
-    } else {
-        palette(index)
-    }
+    content.clean()?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
-    use super::shell_cwd;
-    use super::{
-        Arc, AtomicBool, CellPoint, Column, Config, EventProxy, FairMutex, GridSize, Keystroke,
-        Line, Msg, Mutex, Ordering, PathBuf, ShellSession, Term, TermMode, TerminalEvents,
-        TerminalInput, WindowSize, key_sequence,
+    use super::*;
+    use ghostty_vt::fmt::{Formatter, FormatterOptions};
+
+    const SIZE: GridSize = GridSize {
+        rows: 24,
+        cols: 100,
+        cell_width: 8,
+        cell_height: 18,
     };
+
+    fn screen(engine: &Engine) -> String {
+        let bytes = Formatter::new(&engine.vt, FormatterOptions::new().with_trim(true))
+            .unwrap()
+            .format_alloc()
+            .unwrap();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[test]
+    fn ghostty_handles_split_utf8_queries_modes_and_selection() {
+        let (mut engine, input) = Engine::new(SIZE, PathBuf::new()).unwrap();
+        engine.write(b"abc\x1b[6n\x1b[?1h\x1b[?2004h\xe7");
+        engine.write(b"\x95\x8c");
+        assert_eq!(input.try_recv().unwrap(), b"\x1b[1;4R");
+        assert!(engine.vt.mode(Mode::DECCKM).unwrap());
+        assert!(engine.vt.mode(Mode::BRACKETED_PASTE).unwrap());
+        assert!(screen(&engine).contains("abc界"));
+        let cell = |x| {
+            engine
+                .vt
+                .grid_ref(VtPoint::Viewport(PointCoordinate { x, y: 0 }))
+                .unwrap()
+        };
+        engine
+            .vt
+            .set_selection(Some(&Selection::new(cell(0), cell(2), false)))
+            .unwrap();
+        assert_eq!(engine.selected_text().as_deref(), Some("abc"));
+        engine.resize(GridSize { cols: 60, ..SIZE }).unwrap();
+        assert_eq!(engine.vt.cols().unwrap(), 60);
+    }
 
     #[test]
     fn shell_keys_keep_control_and_application_cursor_modes() {
         let encode = |key, mode| key_sequence(&Keystroke::parse(key).unwrap(), mode);
-        assert_eq!(encode("ctrl-c", TermMode::empty()).as_deref(), Some("\x03"));
-        assert_eq!(
-            encode("up", TermMode::APP_CURSOR).as_deref(),
-            Some("\x1bOA")
-        );
-        assert_eq!(
-            encode("ctrl-left", TermMode::empty()).as_deref(),
-            Some("\x1b[1;5D")
-        );
-        assert_eq!(encode("a", TermMode::empty()), None);
+        assert_eq!(encode("ctrl-c", false).as_deref(), Some("\x03"));
+        assert_eq!(encode("up", true).as_deref(), Some("\x1bOA"));
+        assert_eq!(encode("ctrl-left", false).as_deref(), Some("\x1b[1;5D"));
+        assert_eq!(encode("a", false), None);
     }
 
     #[test]
     fn buffered_paste_uses_the_shell_mode_at_delivery() {
         let paste = || TerminalInput::Paste("first\nsecond\x1b".into());
-        assert_eq!(paste().into_bytes(TermMode::empty()), b"first\rsecond");
-        assert_eq!(
-            paste().into_bytes(TermMode::BRACKETED_PASTE),
-            b"\x1b[200~first\nsecond\x1b[201~"
-        );
+        assert_eq!(paste().into_bytes(false), b"first\rsecond");
+        assert_eq!(paste().into_bytes(true), b"\x1b[200~first\nsecond\x1b[201~");
     }
 
     #[test]
@@ -1007,56 +894,28 @@ mod tests {
 
         let cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let target = cwd.join("src");
-        let size = GridSize(WindowSize {
-            num_lines: 24,
-            num_cols: 100,
-            cell_width: 8,
-            cell_height: 18,
-        });
-        let (repaint, _output) = async_channel::bounded(1);
-        let events = EventProxy(Arc::new(TerminalEvents {
-            repaint,
-            sender: Mutex::new(None),
-            dimensions: Mutex::new(size.0),
-            // Only a prompt emitted by the shell should signal readiness.
-            cwd: Mutex::new(PathBuf::new()),
-            exited: AtomicBool::new(false),
-        }));
-        let term = Arc::new(FairMutex::new(Term::new(
-            Config::default(),
-            &size,
-            events.clone(),
-        )));
-        let session = ShellSession::start(term.clone(), events.clone(), cwd, size).unwrap();
-        let send = |text: &'static [u8]| {
-            session
-                .events
-                .0
-                .sender
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .send(Msg::Input(text.into()))
-                .unwrap();
+        let (mut engine, input) = Engine::new(SIZE, PathBuf::new()).unwrap();
+        let events = engine.events.clone();
+        let (output, rx) = async_channel::bounded::<Vec<u8>>(16);
+        let session = ShellSession::start(output, events.clone(), input, cwd, SIZE).unwrap();
+        let send = |text: &[u8]| events.input.send(text.to_vec()).unwrap();
+        let drain = |engine: &mut Engine| {
+            while let Ok(bytes) = rx.try_recv() {
+                engine.write(&bytes);
+            }
         };
-        let screen = || {
-            let term = term.lock();
-            term.bounds_to_string(
-                CellPoint::new(Line(0), Column(0)),
-                CellPoint::new(Line(23), Column(99)),
-            )
-        };
+        session.resize(SIZE);
         #[cfg(windows)]
         {
             // ConPTY can discard input sent while PowerShell is initializing.
             // Wait for our first prompt's working-directory report before typing.
             let startup = Instant::now() + Duration::from_secs(60);
-            while events.0.cwd.lock().unwrap().as_os_str().is_empty() {
+            while events.cwd.lock().unwrap().as_os_str().is_empty() {
+                drain(&mut engine);
                 assert!(
-                    !events.0.exited.load(Ordering::Relaxed) && Instant::now() < startup,
+                    !events.exited.load(Ordering::Relaxed) && Instant::now() < startup,
                     "PowerShell never reported its initial working directory:\n{}",
-                    screen()
+                    screen(&engine)
                 );
                 std::thread::sleep(Duration::from_millis(25));
             }
@@ -1066,23 +925,25 @@ mod tests {
         send(b"cd src && printf 'mdpeek_%s\\n' pty_ok\r");
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
+            drain(&mut engine);
             #[cfg(windows)]
-            let current = Some(events.0.cwd.lock().unwrap().clone());
+            let current = Some(events.cwd.lock().unwrap().clone());
             #[cfg(unix)]
-            let current = shell_cwd(session.pty_fd, session.pid);
-            if current.as_ref() == Some(&target) && screen().contains("mdpeek_pty_ok") {
+            let current = session.cwd();
+            if current.as_ref() == Some(&target) && screen(&engine).contains("mdpeek_pty_ok") {
                 break;
             }
             assert!(
                 Instant::now() < deadline,
                 "shell did not produce output in the requested directory: {current:?}\n{}",
-                screen()
+                screen(&engine)
             );
             std::thread::sleep(Duration::from_millis(25));
         }
         send(b"exit\r");
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !events.0.exited.load(Ordering::Relaxed) {
+        while !events.exited.load(Ordering::Relaxed) {
+            drain(&mut engine);
             assert!(Instant::now() < deadline, "shell did not exit");
             std::thread::sleep(Duration::from_millis(25));
         }
