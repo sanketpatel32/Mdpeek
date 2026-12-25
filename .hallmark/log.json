@@ -1,5 +1,32 @@
 [
  {
+  "sections": [
+   "live note",
+   "views",
+   "shortcuts",
+   "footer"
+  ],
+  "scope": "page",
+  "theme": "brand",
+  "signature": "a ferry note edited from either side of the page",
+  "waived": [
+   "1"
+  ],
+  "nav": "balanced",
+  "mode": "redesign",
+  "entry": "docs/index.html",
+  "hero": "counter",
+  "imagery": "real product",
+  "axes": "light/system-sans/cool",
+  "photos": [],
+  "depth": "full",
+  "shape": "workbench",
+  "fingerprint": "notebook/counter/split/keyboard",
+  "prompt": "Minimal writing-focused Markdown desktop app landing page with a working example",
+  "footer": "colophon",
+  "date": "2026-12-25"
+ },
+ {
   "mode": "redesign",
   "depth": "full",
   "scope": "app",

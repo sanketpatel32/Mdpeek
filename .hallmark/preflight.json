@@ -13,5 +13,6 @@
   "introduce": ["Furrow paper palette for light and dark", "ruled home workspace", "unified controls and settings", "responsive document header", "high-contrast keyboard focus"],
   "inferred": {"audience":"local-document readers and writers", "job":"open, read and edit documents", "tone":"utilitarian, paper, ink, restrained orange"},
   "material": {"real":["mdpeek", "existing documents and controls"],"pictures":[],"absent":["invented metrics", "quotes", "photo placeholders"]},
-  "files": {"edit":["index.html", "src/main.js", "src/styles/workspace.css"],"create":["src/styles/tokens.css"],"delete":[]}
+  "files": {"edit":["index.html", "src/main.js", "src/styles/workspace.css"],"create":["src/styles/tokens.css"],"delete":[]},
+  "landing_page": {"scanned": "2026-12-26", "entry": "docs/index.html", "brand": "PRODUCT.md:31, system typography and a blue accent", "source": "docs/index.html:21, project logo, released screenshots, downloads and shortcuts", "material": "Local, interactive Markdown example. All 14 original links retained."}
 }
