@@ -155,6 +155,7 @@ impl Mdpeek {
         if index == self.active_space || index > self.other_spaces.len() {
             return;
         }
+        self.restore_view(cx);
         let going_to = index - usize::from(index > self.active_space);
         let selected = self.other_spaces.remove(going_to);
         let previous = std::mem::take(&mut self.space);
@@ -171,6 +172,7 @@ impl Mdpeek {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.focus_session = None;
         self.active_space = index;
         match selected {
             OtherSpace::Saved(saved) => self.restore_space(saved, window, cx),
@@ -214,6 +216,7 @@ impl Mdpeek {
             };
             window.close_dialog(cx);
             if create {
+                this.restore_view(cx);
                 let previous = std::mem::replace(
                     &mut this.space,
                     LiveSpace {
@@ -224,8 +227,6 @@ impl Mdpeek {
                 this.other_spaces
                     .insert(this.active_space, OtherSpace::Live(previous));
                 this.active_space = this.other_spaces.len();
-                this.exit_reading(cx);
-                this.focus_mode = false;
                 this.refresh_space(window, cx);
             } else {
                 this.space.name = name;
@@ -428,8 +429,7 @@ impl Mdpeek {
             self.space.terminal.visible = false;
             self.focus_active(window, cx);
         } else {
-            self.exit_reading(cx);
-            self.focus_mode = false;
+            self.restore_view(cx);
             if self.space.terminal.tabs.is_empty() {
                 self.new_terminal(window, cx);
                 return;

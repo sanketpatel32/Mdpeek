@@ -124,6 +124,32 @@ actions!(
 
 struct UpdateReadyNotification;
 
+#[derive(Clone, Copy)]
+struct FocusSession {
+    target: ViewMode,
+    previous: ViewMode,
+}
+
+impl FocusSession {
+    fn toggle(current: Option<Self>, target: ViewMode, layout: ViewMode) -> Option<Self> {
+        if current.is_some_and(|session| session.target == target) {
+            return None;
+        }
+        Some(Self {
+            target,
+            previous: current.map_or(layout, |session| session.previous),
+        })
+    }
+}
+
+#[test]
+fn switching_between_reading_and_writing_preserves_the_original_layout() {
+    let writing = FocusSession::toggle(None, ViewMode::Edit, ViewMode::Split);
+    let reading = FocusSession::toggle(writing, ViewMode::Preview, ViewMode::Edit);
+    assert_eq!(reading.unwrap().previous, ViewMode::Split);
+    assert!(FocusSession::toggle(reading, ViewMode::Preview, ViewMode::Preview).is_none());
+}
+
 pub struct Mdpeek {
     space: LiveSpace,
     other_spaces: Vec<OtherSpace>,
@@ -144,8 +170,7 @@ pub struct Mdpeek {
     version_picker: Entity<CommandState>,
     templates_picker: Entity<CommandState>,
     search_results: Vec<SearchMatch>,
-    reading_mode: Option<(WeakEntity<DocumentView>, ViewMode)>,
-    focus_mode: bool,
+    focus_session: Option<FocusSession>,
     settings: AppSettings,
     update_checking: bool,
     ready_update: Option<crate::updater::PreparedUpdate>,
@@ -332,32 +357,32 @@ fn apply_theme(mode: ThemeMode, cx: &mut App) {
         let dark = theme.is_dark();
         let color = |light, night| Hsla::from(rgb(if dark { night } else { light }));
 
-        theme.background = color(0xffffff, 0x1c1d20);
-        theme.foreground = color(0x20232e, 0xebeef6);
-        theme.title_bar = color(0xf7f8fa, 0x232428);
-        theme.sidebar = color(0xf7f8fa, 0x17181b);
-        theme.sidebar_border = color(0xc8cdd7, 0x484b55);
+        theme.background = color(0xfefefd, 0x1b1c1e);
+        theme.foreground = color(0x232528, 0xe4e5e7);
+        theme.title_bar = color(0xf7f7f5, 0x222326);
+        theme.sidebar = color(0xf6f6f4, 0x161719);
+        theme.sidebar_border = color(0xe3e4e1, 0x323438);
         theme.sidebar_foreground = theme.foreground;
         theme.popover = theme.title_bar;
         theme.popover_foreground = theme.foreground;
-        theme.border = color(0xe9eaee, 0x303136);
-        theme.muted = color(0xeceff6, 0x292b34);
-        theme.muted_foreground = color(0x586178, 0xa8afc2);
+        theme.border = color(0xe5e6e4, 0x34363a);
+        theme.muted = color(0xeceeef, 0x2a2c30);
+        theme.muted_foreground = color(0x5c646f, 0xabb0b8);
         theme.accent = theme.muted;
         theme.accent_foreground = theme.foreground;
 
-        theme.primary = color(0x304fc5, 0xa5baff);
+        theme.primary = color(0x205eb8, 0x99c4ff);
         theme.primary_foreground = color(0xffffff, 0x142036);
-        theme.primary_hover = color(0x263fae, 0xb0d1ff);
-        theme.primary_active = color(0x213687, 0x85b2f1);
+        theme.primary_hover = color(0x184e9e, 0xb3d5ff);
+        theme.primary_active = color(0x173e7b, 0x81b3f6);
         theme.button_primary = theme.primary;
         theme.button_primary_foreground = theme.primary_foreground;
         theme.button_primary_hover = theme.primary_hover;
         theme.button_primary_active = theme.primary_active;
         theme.ring = theme.primary;
         theme.link = theme.primary;
-        theme.list_active = color(0xe1e8ff, 0x293658);
-        theme.list_active_border = color(0xc9dcf5, 0x38577e);
+        theme.list_active = color(0xe5effb, 0x24354a);
+        theme.list_active_border = color(0xc5d9f2, 0x38577e);
         theme.list_hover = theme.muted;
         theme.tab_foreground = theme.muted_foreground;
         theme.tab_active_foreground = theme.foreground;
@@ -448,8 +473,7 @@ impl Mdpeek {
             version_picker: cx.new(|cx| CommandState::new(window, cx)),
             templates_picker: cx.new(|cx| CommandState::new(window, cx)),
             search_results: Vec::new(),
-            reading_mode: None,
-            focus_mode: false,
+            focus_session: None,
             settings: load_settings(),
             update_checking: false,
             ready_update: None,
@@ -509,8 +533,19 @@ impl Mdpeek {
         if self.restoring {
             return;
         }
+        let mut space = self.space.snapshot(cx);
+        // A temporary reading or writing view should never replace the saved tab layout.
+        if let Some(session) = self.focus_session
+            && let Some(document) = self.active_document()
+            && let Some(path) = &document.read(cx).path
+            && let Some(position) = space
+                .document_positions
+                .get_mut(&crate::settings::document_position_key(path))
+        {
+            position.mode = session.previous;
+        }
         let state = SessionState {
-            space: self.space.snapshot(cx),
+            space,
             other_spaces: self
                 .other_spaces
                 .iter()
@@ -740,6 +775,7 @@ impl Mdpeek {
             document.apply_editor_settings(&settings, window, cx);
         });
         cx.observe(&document, |_, _, cx| cx.notify()).detach();
+        self.restore_view(cx);
         self.space.documents.push(document);
         self.space.active = self.space.documents.len() - 1;
     }
@@ -885,6 +921,9 @@ impl Mdpeek {
         let path = std::path::absolute(&path).unwrap_or(path);
         if let Some(index) = self.document_index(&file_identity(&path), cx) {
             let switched_tabs = self.space.active != index;
+            if switched_tabs {
+                self.restore_view(cx);
+            }
             self.space.active = index;
             if record && switched_tabs {
                 self.record_navigation(path.clone());
@@ -1041,11 +1080,10 @@ impl Mdpeek {
         else {
             return;
         };
-        self.space.documents.remove(index);
-        if self.space.documents.is_empty() {
-            self.focus_mode = false;
-            self.exit_reading(cx);
+        if self.space.active == index {
+            self.focus_session = None;
         }
+        self.space.documents.remove(index);
         if let Some(path) = document.read(cx).path.clone() {
             self.space.closed_paths.push(path);
         }
@@ -1554,6 +1592,9 @@ impl Mdpeek {
 
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index < self.space.documents.len() {
+            if self.space.active != index {
+                self.restore_view(cx);
+            }
             self.space.active = index;
             self.record_tab_navigation(index, cx);
             self.sync_explorer_selection(cx);
@@ -1573,6 +1614,14 @@ impl Mdpeek {
 
     fn toggle_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(document) = self.active_document() {
+            if self.distraction_free() && document.read(cx).kind == DocumentKind::Markdown {
+                self.toggle_distraction_free(
+                    document.read(cx).mode().next_for_edit_toggle(),
+                    window,
+                    cx,
+                );
+                return;
+            }
             document.update(cx, |document, cx| document.toggle_edit(cx));
             self.focus_active(window, cx);
         }
@@ -2185,7 +2234,7 @@ impl Mdpeek {
             13 => self.reopen_closed_tab(window, cx),
             14 => self.toggle_edit(window, cx),
             15 => self.toggle_sidebar(cx),
-            16 => self.toggle_reading(window, cx),
+            16 => self.toggle_distraction_free(ViewMode::Preview, window, cx),
             17 => self.toggle_theme(cx),
             18 => self.export_active_html(window, cx),
             19 => self.copy_active_html(cx),
@@ -2253,6 +2302,7 @@ impl Mdpeek {
             49 => self.toggle_terminal(window, cx),
             50 => self.edit_space_name(true, window, cx),
             51..=53 => {
+                self.restore_view(cx);
                 if let Some(document) = self.active_document() {
                     let mode = [ViewMode::Edit, ViewMode::Split, ViewMode::Preview][row - 51];
                     document.update(cx, |document, cx| document.set_mode(mode, cx));
@@ -2263,7 +2313,7 @@ impl Mdpeek {
             55 => self.open_version_history(window, cx),
             56 => self.check_for_updates(true, cx),
             57 => self.open_update_dialog(window, cx),
-            58 => self.toggle_focus_mode(window, cx),
+            58 => self.toggle_distraction_free(ViewMode::Edit, window, cx),
             59 => self.open_template_picker(window, cx),
             60 => self.save_active_as_template(window, cx),
             61 => {
@@ -3814,50 +3864,39 @@ impl Mdpeek {
         });
     }
 
-    fn toggle_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reading_mode.is_some() {
-            self.exit_reading(cx);
-            self.focus_active(window, cx);
-            cx.notify();
-            return;
-        }
+    fn toggle_distraction_free(
+        &mut self,
+        target: ViewMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(document) = self.active_document() else {
             return;
         };
-        self.focus_mode = false;
-        self.reading_mode = Some((document.downgrade(), document.read(cx).mode()));
-        document.update(cx, |document, cx| document.show_preview(cx));
-        self.focus_handle.focus(window, cx);
-        cx.notify();
-    }
-
-    fn exit_reading(&mut self, cx: &mut Context<Self>) {
-        if let Some((document, mode)) = self.reading_mode.take()
-            && let Some(document) = document.upgrade()
-            && self.open_documents().any(|entry| *entry == document)
-        {
-            document.update(cx, |document, cx| document.set_mode(mode, cx));
-        }
-    }
-
-    fn toggle_focus_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.space.documents.is_empty() {
+        let Some(session) =
+            FocusSession::toggle(self.focus_session, target, document.read(cx).mode())
+        else {
+            self.exit_distraction_free(window, cx);
             return;
-        }
-        self.focus_mode = !self.focus_mode;
-        if self.focus_mode {
-            self.exit_reading(cx);
-        }
+        };
+        self.focus_session = Some(session);
+        document.update(cx, |doc, cx| doc.set_mode(target, cx));
         self.clear_status(cx);
         self.focus_active(window, cx);
     }
 
-    fn exit_distraction_free(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reading_mode.is_some() {
-            self.toggle_reading(window, cx);
-        } else {
-            self.toggle_focus_mode(window, cx);
+    fn restore_view(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.focus_session.take()
+            && let Some(document) = self.active_document()
+        {
+            document.update(cx, |doc, cx| doc.set_mode(session.previous, cx));
         }
+    }
+
+    fn exit_distraction_free(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore_view(cx);
+        self.focus_active(window, cx);
+        cx.notify();
     }
 
     fn open_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3972,7 +4011,7 @@ impl Mdpeek {
     }
 
     pub(crate) fn distraction_free(&self) -> bool {
-        self.reading_mode.is_some() || self.focus_mode
+        self.focus_session.is_some()
     }
 
     fn toggle_pin(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -4671,7 +4710,7 @@ impl Mdpeek {
                     },
                 ),
             })
-            .child(self.render_outline(cx))
+            .child(self.render_outline(Self::sidebar_width(width), cx))
     }
 
     fn render_file_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4732,7 +4771,7 @@ impl Mdpeek {
         .h_full()
     }
 
-    fn render_outline(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_outline(&self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let Some(document) = self.active_document() else {
             return div().into_any_element();
         };
@@ -4743,6 +4782,8 @@ impl Mdpeek {
             DocumentKind::Json => ("JSON keys", "No JSON keys to show"),
             _ => return div().into_any_element(),
         };
+        let markdown = active.kind == DocumentKind::Markdown;
+        let indent = if width < px(150.) { 5. } else { 10. };
         let outline = active.outline(cx);
         let done = outline.completed.len();
         let total = done + outline.tasks.len();
@@ -4777,19 +4818,92 @@ impl Mdpeek {
             .pt_1()
             .border_t_1()
             .border_color(cx.theme().sidebar_border)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .overflow_y_scrollbar()
+                    .px_2()
+                    .pb_2()
+                    .children(
+                        [
+                            (label, &outline.headings, !showing_done, markdown),
+                            ("Open tasks", &outline.tasks, !showing_done, false),
+                            ("Completed", &outline.completed, showing_done, false),
+                        ]
+                        .into_iter()
+                        .filter(|(_, entries, visible, _)| *visible && !entries.is_empty())
+                        .map(|(label, entries, _, headings)| {
+                            v_flex()
+                                .flex_none()
+                                .child(
+                                    h_flex()
+                                        .px_1()
+                                        .py_2()
+                                        .justify_between()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(div().min_w_0().truncate().child(label))
+                                        .child(entries.len().to_string()),
+                                )
+                                .children(entries.iter().map(|heading| {
+                                    let document = document.clone();
+                                    let title = heading.title.clone();
+                                    let source = heading.source.clone();
+                                    Button::new(("outline-heading", source.start))
+                                        .ghost()
+                                        .small()
+                                        .w_full()
+                                        .justify_start()
+                                        .h_7()
+                                        .pl(px(4.
+                                            + f32::from(heading.level.saturating_sub(1)) * indent))
+                                        .tooltip(title.clone())
+                                        .accessibility_label(title.clone())
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .truncate()
+                                                .when(headings && heading.level == 1, |text| {
+                                                    text.font_weight(FontWeight::SEMIBOLD)
+                                                })
+                                                .child(title),
+                                        )
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            document.update(cx, |document, cx| {
+                                                document.reveal_heading(source.clone(), window, cx);
+                                            });
+                                            this.focus_active(window, cx);
+                                        }))
+                                }))
+                        }),
+                    ),
+            )
             .when(total > 0, |panel| {
                 let toggle = document.clone();
                 let copy = document.clone();
                 let action = if showing_done {
                     "Back to outline"
+                } else if done == 0 {
+                    "No completed tasks"
                 } else {
                     "Show completed tasks"
+                };
+                let progress = if showing_done {
+                    "Back".to_owned()
+                } else if width < px(150.) {
+                    format!("{done}/{total}")
+                } else {
+                    format!("{done} of {total} done")
                 };
                 panel.child(
                     v_flex()
                         .flex_none()
                         .px_2()
-                        .pb_1()
+                        .py_2()
+                        .border_t_1()
+                        .border_color(cx.theme().sidebar_border)
                         .gap_1()
                         .child(
                             h_flex()
@@ -4806,9 +4920,7 @@ impl Mdpeek {
                                             "{done} of {total} tasks complete. {action}"
                                         ))
                                         .tooltip(action)
-                                        .child(
-                                            div().truncate().child(format!("{done}/{total} done")),
-                                        )
+                                        .child(div().truncate().child(progress))
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             toggle.update(cx, |doc, cx| {
                                                 doc.show_completed = !doc.show_completed;
@@ -4841,7 +4953,7 @@ impl Mdpeek {
                         .child(
                             div()
                                 .w_full()
-                                .h(px(3.))
+                                .h(px(2.))
                                 .rounded_full()
                                 .overflow_hidden()
                                 .bg(cx.theme().border)
@@ -4854,58 +4966,6 @@ impl Mdpeek {
                         ),
                 )
             })
-            .child(
-                v_flex()
-                    .flex_1()
-                    .overflow_y_scrollbar()
-                    .px_2()
-                    .pb_2()
-                    .children(
-                        [
-                            (label, &outline.headings, !showing_done),
-                            ("Open tasks", &outline.tasks, !showing_done),
-                            ("Completed", &outline.completed, showing_done),
-                        ]
-                        .into_iter()
-                        .filter(|(_, entries, visible)| *visible && !entries.is_empty())
-                        .map(|(label, entries, _)| {
-                            v_flex()
-                                .flex_none()
-                                .child(
-                                    h_flex()
-                                        .px_1()
-                                        .py_2()
-                                        .justify_between()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(label)
-                                        .child(entries.len().to_string()),
-                                )
-                                .children(entries.iter().map(|heading| {
-                                    let document = document.clone();
-                                    let title = heading.title.clone();
-                                    let source = heading.source.clone();
-                                    Button::new(("outline-heading", source.start))
-                                        .ghost()
-                                        .small()
-                                        .w_full()
-                                        .justify_start()
-                                        .h_7()
-                                        .pl(px(8. + (heading.level.saturating_sub(1) as f32 * 10.)))
-                                        .tooltip(title.clone())
-                                        .accessibility_label(title.clone())
-                                        .child(div().w_full().min_w_0().truncate().child(title))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            document.update(cx, |document, cx| {
-                                                document.reveal_heading(source.clone(), window, cx);
-                                            });
-                                            this.focus_active(window, cx);
-                                        }))
-                                }))
-                        }),
-                    ),
-            )
             .into_any_element()
     }
 
@@ -4922,7 +4982,10 @@ impl Mdpeek {
                 .display()
                 .to_string();
         }
-        parent.display().to_string()
+        parent
+            .file_name()
+            .map(|folder| folder.to_string_lossy().into_owned())
+            .unwrap_or_else(|| parent.display().to_string())
     }
 
     fn render_empty_state(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4934,18 +4997,27 @@ impl Mdpeek {
             .collect();
         let muted = cx.theme().muted_foreground;
         let stacked = width < px(680.);
+        let shortcut = |keys: &'static str| {
+            div()
+                .flex_1()
+                .text_right()
+                .text_xs()
+                .text_color(muted)
+                .child(keys)
+        };
         let actions = v_flex()
             .gap_1()
             .when(stacked, |menu| menu.w_full())
-            .when(!stacked, |menu| menu.w(px(220.)).flex_none())
+            .when(!stacked, |menu| menu.w(px(208.)).flex_none())
             .child(
                 Button::new("welcome-open")
-                    .primary()
+                    .outline()
                     .w_full()
                     .h_10()
                     .justify_start()
                     .icon(IconName::FolderOpen)
                     .label("Open file")
+                    .when(width >= px(360.), |button| button.child(shortcut("Ctrl+O")))
                     .tooltip("Open file (Ctrl+O)")
                     .on_click(cx.listener(|this, _, window, cx| this.open_file_action(window, cx))),
             )
@@ -4957,6 +5029,7 @@ impl Mdpeek {
                     .justify_start()
                     .icon(IconName::Plus)
                     .label("New note")
+                    .when(width >= px(360.), |button| button.child(shortcut("Ctrl+N")))
                     .tooltip("New note (Ctrl+N)")
                     .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
             )
@@ -4968,6 +5041,9 @@ impl Mdpeek {
                     .justify_start()
                     .icon(IconName::Folder)
                     .label("Open folder")
+                    .when(width >= px(360.), |button| {
+                        button.child(shortcut("Ctrl+Shift+E"))
+                    })
                     .tooltip("Open folder (Ctrl+Shift+E)")
                     .on_click(
                         cx.listener(|this, _, window, cx| this.open_folder_action(window, cx)),
@@ -5064,7 +5140,7 @@ impl Mdpeek {
                     .h(px(52.))
                     .tooltip(path.display().to_string())
                     .px_2()
-                    .accessibility_label(format!("{title}, {parent}"))
+                    .accessibility_label(path.display().to_string())
                     .child(
                         h_flex()
                             .w_full()
@@ -5501,10 +5577,10 @@ impl Render for Mdpeek {
                 this.open_table_editor(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleReading, window, cx| {
-                this.toggle_reading(window, cx);
+                this.toggle_distraction_free(ViewMode::Preview, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleFocus, window, cx| {
-                this.toggle_focus_mode(window, cx);
+                this.toggle_distraction_free(ViewMode::Edit, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleTypewriter, window, cx| {
                 this.toggle_typewriter_mode(window, cx);
@@ -5574,6 +5650,35 @@ impl Render for Mdpeek {
             }))
             .child(gpui_kit::base::TextSelectionLayer)
             .when(!bare, |this| this.child(self.render_header(width, cx)))
+            .when_some(self.focus_session, |root, session| {
+                let action = if session.target == ViewMode::Edit {
+                    "Exit focus"
+                } else {
+                    "Exit reading"
+                };
+                root.child(
+                    h_flex()
+                        .w_full()
+                        .h_8()
+                        .flex_none()
+                        .justify_end()
+                        .px_2()
+                        .bg(cx.theme().background)
+                        .text_color(cx.theme().muted_foreground)
+                        .child(
+                            Button::new("exit-distraction-free")
+                                .ghost()
+                                .xsmall()
+                                .label("Esc")
+                                .icon(IconName::Close)
+                                .tooltip(action)
+                                .accessibility_label(action)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.exit_distraction_free(window, cx)
+                                })),
+                        ),
+                )
+            })
             .child(
                 h_flex()
                     .flex_1()
@@ -5608,23 +5713,6 @@ impl Render for Mdpeek {
             )
             .when(!bare && self.status_message.is_some(), |this| {
                 this.child(self.render_status_message(cx))
-            })
-            .when(bare, |this| {
-                this.child(
-                    div().absolute().top_2().right_2().child(
-                        Button::new("exit-distraction-free")
-                            .ghost()
-                            .small()
-                            .label(if self.focus_mode {
-                                "Exit focus (Esc)"
-                            } else {
-                                "Exit reading (Esc)"
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.exit_distraction_free(window, cx);
-                            })),
-                    ),
-                )
             })
     }
 }

@@ -18,7 +18,7 @@ The development build opens Markdown in a centered 820 px column on a fresh inst
 
 - Open the view menu and choose **Full**, **Standard** (820 px) and **Wide** (1020 px). MDpeek remembers your choice. Choose Full to use the available width.
 - Pin a file from **…** or its tab menu to keep it above the folder tree, even after closing the tab. Hover a pin to distinguish files with the same name.
-- Use **F11** to read or **Ctrl+Shift+Enter** to write with the header hidden. Press **Esc** to leave writing focus.
+- Use **F11** to read or **Ctrl+Shift+Enter** to write with the header hidden. In the development build, Focus opens the editor even from Preview. Press **Esc** to return to your previous layout.
 - Type `/` on a new Markdown line, then narrow the menu with a word like `table` or `task`. Press Enter to insert the block.
 - Pick an item under **Open tasks** to jump to its line. Tick it in Preview to update the Markdown and remove it from the list. Nested tasks count, examples inside code fences stay out.
 - In the development build, select the sidebar progress count to review completed tasks. Select it again to return to the outline. The copy button puts open task titles on the clipboard as a flat Markdown checklist.

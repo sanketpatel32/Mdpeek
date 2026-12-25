@@ -933,10 +933,6 @@ impl DocumentView {
         self.owner = Some(owner);
     }
 
-    pub fn show_preview(&mut self, cx: &mut Context<Self>) {
-        self.set_mode(ViewMode::Preview, cx);
-    }
-
     pub fn set_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
         if self.kind == DocumentKind::Markdown && self.mode != mode {
             self.mode = mode;
