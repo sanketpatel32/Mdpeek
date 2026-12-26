@@ -32,6 +32,7 @@ import Minimize from "@phosphor-icons/core/assets/regular/minus.svg?raw";
 import Maximize from "@phosphor-icons/core/assets/regular/square.svg?raw";
 import Restore from "@phosphor-icons/core/assets/regular/copy.svg?raw";
 import { call } from "./bridge";
+import { blankDrawing, saveDocument } from "./save.js";
 import { Preview, Media, Grid } from "./document";
 import { Terminal } from "./terminal";
 import "./style.css";
@@ -233,6 +234,12 @@ function update(persist = false) {
     });
   }
 }
+function rememberFile(path) {
+  s.recent_paths = [path, ...s.recent_paths.filter((x) => x !== path)].slice(
+    0,
+    20,
+  );
+}
 function add(data) {
   if (!data) return;
   const old = s.tabs.find((d) => d.path && d.path === data.path);
@@ -257,11 +264,7 @@ function add(data) {
       scroll: pos?.editor_scroll_y,
     },
   ];
-  if (data.path)
-    s.recent_paths = [
-      data.path,
-      ...s.recent_paths.filter((x) => x !== data.path),
-    ].slice(0, 20);
+  if (data.path) rememberFile(data.path);
   activate(s.tabs.length - 1);
 }
 function activeEditor() {
@@ -476,96 +479,15 @@ async function start() {
   update();
   if (updates && settings.auto_update) checkUpdate(false);
 }
-const blankDrawing = (d) => d?.kind === "Excalidraw" && !d.path;
-async function save(as = false, d = current(), reviewed) {
-  if (!d || (d.text == null && !blankDrawing(d)) || d.saving) return;
-  clearTimeout(d.saveTimer);
-  d.saving = true;
-  // Await each retry before finally releases the document for another save.
-  const retry = (copy, disk) => {
-    d.saving = false;
-    return save(copy, d, disk);
-  };
-  const text = d.text;
-  try {
-    const result = blankDrawing(d)
-      ? await call("drawing")
-      : await call("save", {
-          text,
-          as,
-          path: d.path,
-          name: d.name,
-          reviewed,
-          expected: d.saved,
-        });
-    if (result) {
-      const latest = d.text;
-      Object.assign(d, result, {
-        saved: result.text,
-        text: latest === text ? result.text : latest,
-      });
-      s.recent_paths = [
-        d.path,
-        ...s.recent_paths.filter((p) => p !== d.path),
-      ].slice(0, 20);
-      update(true);
-      notify("Saved " + d.name);
-    }
-  } catch (error) {
-    if (!error.message.includes("File changed on disk")) {
-      if (as) throw error;
-      const action = await decision("Could not save " + d.name, error.message, [
-        ["copy", "Save a copy"],
-      ]);
-      if (action === "copy") return await retry(true);
-      return;
-    }
-    const { disk, modified } = await call("compare", { path: d.path });
-    const choice = await decision(
-      "File changed on disk",
-      d.name + " · Modified " + modified,
-      [
-        ["compare", "Compare"],
-        ["copy", "Save a copy"],
-      ],
-    );
-    const action =
-      choice === "compare"
-        ? await decision(
-            "Compare changes",
-            d.name,
-            [
-              ["reload", "Discard my edits"],
-              ["overwrite", "Overwrite disk"],
-              ["copy", "Save a copy"],
-            ],
-            [
-              ["Your unsaved edits", text],
-              ["On disk · " + modified, disk],
-            ],
-          )
-        : choice;
-    if (d.text !== text)
-      return notify("The draft has changed. Save again to review it.");
-    if (action === "copy") return await retry(true);
-    if (
-      action === "overwrite" &&
-      confirm("Replace the file on disk with your edits?")
-    )
-      return await retry(false, disk);
-    if (
-      action === "reload" &&
-      confirm("Discard your unsaved changes and reload the file?")
-    ) {
-      const data = await call("read", { path: d.path });
-      if (d.text !== text)
-        return notify("The draft has changed. Reload cancelled.");
-      Object.assign(d, data, { saved: data.text });
-      update();
-    }
-  } finally {
-    d.saving = false;
-  }
+function save(as = false, d = current()) {
+  return saveDocument(d, as, {
+    call,
+    decision,
+    confirm,
+    notify,
+    update,
+    onSaved: rememberFile,
+  });
 }
 function edit(text) {
   const d = current();

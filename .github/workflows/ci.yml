@@ -42,6 +42,9 @@ jobs:
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
+      - name: Test document saves
+        run: node --test ui/save.test.js
+
       - name: Bundle the Solid interface
         working-directory: ui
         run: npm ci && npm run build
