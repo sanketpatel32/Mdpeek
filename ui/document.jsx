@@ -99,7 +99,7 @@ export function Preview(p) {
   function render(text, path) {
     const host = el;
     const next = segments(text, previous);
-    const prior = previous?.path === path ? previous.blocks : [];
+    const prior = previous && previous.path === path ? previous.blocks : [];
     const common = Math.min(prior.length, next.blocks.length);
     let start = 0,
       tail = 0;
@@ -111,9 +111,8 @@ export function Preview(p) {
       tail++;
     // Keep unchanged groups (including rendered math, diagrams and local images).
     const stop = groups.length - tail;
-    const marker = groups[stop]?.[0] || null;
-    for (const group of groups.slice(start, stop))
-      for (const n of group) n.remove();
+    const marker = groups[stop] || null;
+    for (const group of groups.slice(start, stop)) group.remove();
     const fresh = document.createDocumentFragment();
     const added = next.blocks
       .slice(start, next.blocks.length - tail)
@@ -122,7 +121,7 @@ export function Preview(p) {
         group.className = "render-group";
         group.innerHTML = preview(part, start + i === 0);
         fresh.append(group);
-        return [group];
+        return group;
       });
     groups = [...groups.slice(0, start), ...added, ...groups.slice(stop)];
     previous = { ...next, path };

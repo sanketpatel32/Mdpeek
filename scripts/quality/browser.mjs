@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 import { chromium } from "playwright";
 import axe from "axe-core";
 
-const coverage=istanbul.createCoverageMap({});
+const coverage = istanbul.createCoverageMap({});
 async function record(page) {
   const map = await page.evaluate(() => window.__coverage__);
   assert.ok(map && Object.keys(map).length > 10, "Missing UI coverage");
@@ -18,6 +18,97 @@ async function command(page, label) {
   const input = page.getByPlaceholder("Search commands");
   await input.fill(label);
   await input.press("Enter");
+}
+async function documents(browser) {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.addInitScript(() => {
+    const path = "/notes/Long.md";
+    window.ipc = {
+      postMessage(raw) {
+        const m = JSON.parse(raw);
+        let data;
+        if (m.op === "init")
+          data = {
+            settings: { page_width: "standard", editor_word_wrap: true },
+            templates: [],
+            session: {
+              open_paths: [path],
+              active: 0,
+              name: "Notes",
+              other_spaces: [],
+              pinned_paths: [],
+              recent_paths: [],
+              document_positions: {},
+            },
+          };
+        if (m.op === "read")
+          data = {
+            name: "Long.md",
+            path,
+            kind: "Markdown",
+            mode: "Split",
+            text:
+              "# Chapter one\n\n" +
+              "A long paragraph with text.\n\n".repeat(4500) +
+              "## End",
+          };
+        if (m.op === "history")
+          data =
+            m.index == null
+              ? ["2026-12-26 09:10:00 · 20 B", "2026-12-25 10:30:00 · 22 B"]
+              : "Before\nsame\nOther";
+        if (m.op === "dictionary")
+          data = [
+            btoa("SET UTF-8\nTRY abcdefghijklmnopqrstuvwxyz\n"),
+            btoa("2\nword\nsame\n"),
+          ];
+        queueMicrotask(() => window.reply({ id: m.id, data }));
+      },
+    };
+  });
+  await page.goto(pathToFileURL(resolve("ui/dist/index.html")).href);
+  await page.locator(".reader h2").waitFor();
+  assert.ok((await page.locator(".cm-line").count()) < 200);
+  await page.locator(".reader").evaluate((el) => {
+    el.scrollTop = 480;
+    window.lastBlock = el.querySelector("h2");
+  });
+  await page
+    .getByText("Chapter one", { exact: true })
+    .and(page.locator(".section-title"))
+    .waitFor();
+  const editor = page.locator(".cm-content");
+  await editor.focus();
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.press("End");
+  await page.keyboard.type(" revised");
+  await page.waitForFunction(() =>
+    document.querySelector(".reader h1")?.textContent.endsWith("revised"),
+  );
+  assert.ok(
+    await page.evaluate(
+      () => window.lastBlock === document.querySelector(".reader h2"),
+    ),
+  );
+  await page.keyboard.press("Control+a");
+  await page.keyboard.insertText("word\nsame\nNew");
+  await command(page, "Version history");
+  await page.locator(".timeline button").first().click();
+  const restore = page.getByText("Restore this change", { exact: true });
+  assert.equal(await restore.count(), 2);
+  await restore.last().click();
+  await page.waitForFunction(
+    () =>
+      document.querySelector(".cm-line:last-child")?.textContent === "Other",
+  );
+  await command(page, "Personal dictionary");
+  await page.getByRole("button", { name: /Check with/ }).click();
+  await page.getByText(/1 unknown words/).waitFor();
+  assert.deepEqual(errors, []);
+  await record(page);
+  await page.close();
 }
 const browser = await chromium.launch({
   args: ["--allow-file-access-from-files"],
@@ -191,6 +282,7 @@ try {
       await page.close();
     }
   }
+  await documents(browser);
 } finally {
   await browser.close();
   await writeFile(

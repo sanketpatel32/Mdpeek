@@ -1,5 +1,5 @@
 import { hunks } from "./hunks.js";
-import { searchText } from "./editing.js";
+import FindWorker from "./find.worker.js?worker&inline";
 export function element(tag, text, props = {}) {
   const el = document.createElement(tag);
   if (text != null) el.textContent = text;
@@ -159,15 +159,7 @@ export function findPanel(doc, select, apply, showReplace) {
       return;
     }
     status.textContent = "Searching…";
-    const script =
-      "const search=" +
-      searchText.toString() +
-      ";onmessage=({data})=>{try{postMessage(search(data))}catch(e){postMessage({error:e.message})}}";
-    const url = URL.createObjectURL(
-      new Blob([script], { type: "text/javascript" }),
-    );
-    const active = (worker = new Worker(url));
-    URL.revokeObjectURL(url);
+    const active = (worker = new FindWorker());
     timer = setTimeout(() => {
       if (active === worker) {
         stop();

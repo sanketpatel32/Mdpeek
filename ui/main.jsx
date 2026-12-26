@@ -265,20 +265,7 @@ function saveSettings() {
     call("settings", { settings: { ...s.settings, ...defaults.editor } });
 }
 function applyPrefs({ dark_mode, spell, accent, ...settings }) {
-  for (const key of [
-    "hideRecent",
-    "hideOutline",
-    "hideTasks",
-    "hideFormat",
-    "hideFind",
-    "hideTerminal",
-    "vim",
-    "live",
-    "language",
-    "goal",
-    "lightTheme",
-    "darkTheme",
-  ]) {
+  for (const key of localKeys) {
     if (Object.hasOwn(settings, key)) {
       prefs[key] = settings[key];
       delete settings[key];
@@ -289,9 +276,8 @@ function applyPrefs({ dark_mode, spell, accent, ...settings }) {
   if (spell != null) prefs.spell = spell;
   if (accent != null) prefs.accent = accent;
   s.settings = { ...s.settings, ...settings };
-  storePrefs();
-  update(true);
   saveSettings();
+  update(true);
 }
 function storePrefs() {
   try {
