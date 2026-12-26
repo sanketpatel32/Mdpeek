@@ -1,3 +1,13 @@
+import {
+  shortcut,
+  bindShortcut,
+  filterSettings,
+  transferSettings,
+} from "./preferences.js";
+import { checkpoint, drafts, forget } from "./drafts.js";
+import { ranked, pasteMarkdown, reorder } from "./editing.js";
+import { tool, button, element, findPanel, review } from "./tools.js";
+import "./tools.css";
 import { createSignal, For, Show, createMemo, flush } from "solid-js";
 import { render } from "@solidjs/web";
 import PanelLeft from "@phosphor-icons/core/assets/regular/sidebar.svg?raw";
@@ -158,6 +168,79 @@ const s = {
 };
 const doc = () => state().tabs?.[state().active];
 const current = () => s.tabs[s.active];
+const prefs = { usage: {}, bindings: {}, spaces: {}, spell: true, goal: 500 };
+try {
+  Object.assign(
+    prefs,
+    JSON.parse(localStorage.getItem("mdpeek.preferences") || "{}"),
+  );
+} catch {}
+function applyPrefs({ dark_mode, spell, accent, ...settings }) {
+  if (dark_mode != null) s.dark_mode = dark_mode;
+  if (spell != null) prefs.spell = spell;
+  if (accent != null) prefs.accent = accent;
+  s.settings = { ...s.settings, ...settings };
+  storePrefs();
+  update(true);
+  if (window.ipc) call("settings", { settings: s.settings });
+}
+function storePrefs() {
+  try {
+    localStorage.setItem("mdpeek.preferences", JSON.stringify(prefs));
+  } catch {
+    notify("Local preferences could not be saved.");
+  }
+}
+const [position, setPosition] = createSignal("1:1");
+function showPosition(el) {
+  const before = el.value.slice(0, el.selectionStart);
+  setPosition(
+    before.split("\n").length +
+      ":" +
+      (before.length - before.lastIndexOf("\n")),
+  );
+}
+function statistics() {
+  const value = current().text,
+    words = value.match(/\S+/g)?.length || 0;
+  const modal = tool("Writing statistics");
+  modal.append(
+    element(
+      "p",
+      words.toLocaleString() +
+        " words · " +
+        value.length.toLocaleString() +
+        " characters · " +
+        Math.ceil(words / 220) +
+        " min read",
+    ),
+    element("p", "Document goal"),
+    element("progress", null, {
+      value: words,
+      max: prefs.goal,
+      ariaLabel: "Document goal",
+    }),
+  );
+  const goal = element("input", null, {
+    type: "number",
+    min: "1",
+    max: "10000000",
+    value: String(prefs.goal),
+    ariaLabel: "Word goal",
+  });
+  modal.append(
+    goal,
+    button("Save goal", () => {
+      if (goal.value && goal.reportValidity()) {
+        prefs.goal = Number(goal.value);
+        storePrefs();
+        modal.close();
+      }
+    }),
+  );
+  modal.showModal();
+}
+
 const [menu, setMenu] = createSignal("");
 const [query, setQuery] = createSignal("");
 const [results, setResults] = createSignal([]);
@@ -167,8 +250,8 @@ let noticeTimer,
   dialog,
   filter,
   ready = false;
-function notify(message) {
-  setNotice(message);
+function notify(message, label, action) {
+  setNotice({ message, label, action });
   clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => setNotice(""), 5000);
 }
@@ -265,6 +348,7 @@ function add(data) {
     },
   ];
   if (data.path) rememberFile(data.path);
+  if (data.text != null && dirty(s.tabs.at(-1))) queueDraft(s.tabs.at(-1));
   activate(s.tabs.length - 1);
 }
 function activeEditor() {
@@ -280,6 +364,8 @@ function remember() {
 }
 function activate(i, rememberPrevious = true) {
   if (rememberPrevious) remember();
+  if (s.side && s.tabs[i] === s.side)
+    s.side = current()?.text != null ? current() : null;
   s.active = Math.max(0, i);
   update(true);
   if (ready) focusEditor();
@@ -290,6 +376,7 @@ function focusEditor() {
     el = activeEditor();
   if (el && d) {
     el.setSelectionRange(d.cursor || 0, d.cursor || 0);
+    showPosition(el);
     el.scrollTop = d.scroll || 0;
     if (!menu()) el.focus();
   }
@@ -397,6 +484,8 @@ async function allowClose(d) {
 async function close(d = current()) {
   if (!d || !(await allowClose(d))) return;
   clearTimeout(d.saveTimer);
+  await removeDraft(d);
+  if (s.side === d) s.side = null;
   remember();
   if (d.path) closedTabs.push(d.path);
   const previous = current();
@@ -477,6 +566,7 @@ async function changeSpace(space) {
   });
   s.other_spaces = [s.space, ...s.other_spaces.filter((x) => x !== space)];
   s.space = space;
+  s.side = null;
   const existing = parked.get(space);
   if (existing) {
     parked.delete(space);
@@ -489,10 +579,71 @@ async function changeSpace(space) {
     update(true);
   }
 }
+function queueDraft(d) {
+  clearTimeout(d.backup);
+  d.backup = setTimeout(
+    () =>
+      checkpoint(d).catch(() =>
+        notify("Draft backup unavailable. Save this document to keep it."),
+      ),
+    350,
+  );
+}
+async function removeDraft(d) {
+  clearTimeout(d.backup);
+  if (d.draftId)
+    await forget(d.draftId).catch(() =>
+      notify("Could not clear draft backup."),
+    );
+}
+async function recover(startup = false) {
+  const saved = (await drafts())
+    .filter((row) => !allTabs().some((d) => d.draftId === row.id))
+    .sort((a, b) => b.time - a.time);
+  if (!saved.length) {
+    if (!startup) notify("No drafts to recover.");
+    return;
+  }
+  const modal = tool("Recover drafts");
+  modal.append(
+    element(
+      "p",
+      "Open a draft as an unsaved copy. Files on disk stay unchanged.",
+    ),
+  );
+  for (const row of saved) {
+    const bar = element("div", null, { className: "tool-actions" });
+    bar.append(
+      button(row.name + " · " + new Date(row.time).toLocaleString(), () => {
+        add({
+          ...fresh(row.text, row.name),
+          kind: row.kind,
+          draftId: row.id,
+          saved: null,
+        });
+        modal.close();
+      }),
+      button("Discard", async () => {
+        if (
+          (await decision("Discard draft?", row.name, [
+            ["discard", "Discard"],
+          ])) !== "discard"
+        )
+          return;
+        await forget(row.id);
+        bar.remove();
+        if (!modal.querySelector(".tool-actions")) modal.close();
+      }),
+    );
+    modal.append(bar);
+  }
+  modal.showModal();
+}
 async function start() {
   update();
   if (!window.ipc) {
     ready = true;
+    await recover(true);
     return;
   }
   const { session, settings, templates, updates } = await call("init");
@@ -517,10 +668,11 @@ async function start() {
   await loadSpace();
   ready = true;
   update();
+  recover(true).catch(() => notify("Draft recovery unavailable."));
   if (updates && settings.auto_update) checkUpdate(false);
 }
-function save(as = false, d = current()) {
-  return saveDocument(d, as, {
+async function save(as = false, d = current()) {
+  await saveDocument(d, as, {
     call,
     decision,
     confirm,
@@ -528,9 +680,10 @@ function save(as = false, d = current()) {
     update,
     onSaved: rememberFile,
   });
+  if (d?.text != null && allTabs().includes(d)) queueDraft(d);
 }
-function edit(text) {
-  const d = current();
+function edit(text, d = current()) {
+  queueDraft(d);
   d.text = text;
   update();
   clearTimeout(d.saveTimer);
@@ -674,6 +827,47 @@ function tabName(d) {
 function ask(title, detail, action, field) {
   return decision(title, detail, [["accept", action]], null, field);
 }
+async function personalizeSpace() {
+  const modal = tool("Personalize " + s.space.name);
+  const name = s.space.name,
+    bar = element("div", null, { className: "tool-actions" });
+  const saved = prefs.spaces[name] || {};
+  const emoji = element("input", null, {
+    placeholder: "Icon or initials",
+    value: saved.icon || "",
+    maxLength: 6,
+    ariaLabel: "Space icon",
+  });
+  const color = element("input", null, {
+    type: "color",
+    value: saved.color || "#4376bc",
+    ariaLabel: "Space color",
+  });
+  const width = element("select", null, { ariaLabel: "Space page width" });
+  for (const [key, title] of [
+    ["", "Use global page width"],
+    ["standard", "Standard"],
+    ["wide", "Wide"],
+    ["full", "Full"],
+  ])
+    width.append(element("option", title, { value: key }));
+  width.value = saved.width || "";
+  bar.append(emoji, color, width);
+  modal.append(
+    bar,
+    button("Save layout", () => {
+      prefs.spaces[name] = {
+        icon: emoji.value.trim(),
+        color: color.value,
+        width: width.value,
+      };
+      storePrefs();
+      update();
+      modal.close();
+    }),
+  );
+  modal.showModal();
+}
 async function nameSpace(rename) {
   const value = await ask(
     rename ? "Rename space" : "New space",
@@ -694,6 +888,11 @@ async function nameSpace(rename) {
   );
   if (!value) return;
   if (rename) {
+    if (value !== s.space.name && Object.hasOwn(prefs.spaces, s.space.name)) {
+      prefs.spaces[value] = prefs.spaces[s.space.name];
+      delete prefs.spaces[s.space.name];
+      storePrefs();
+    }
     s.space.name = value;
     update(true);
   } else await changeSpace(emptySpace(value));
@@ -767,7 +966,39 @@ function fileResults(hits) {
     ),
   );
 }
+let dragged;
+function moveTab(d, to) {
+  const active = current();
+  s.tabs = reorder(s.tabs, s.tabs.indexOf(d), to);
+  s.active = s.tabs.indexOf(active);
+  update(true);
+}
+function find(replace = false) {
+  const d = current();
+  if (d?.text == null) return;
+  findPanel(
+    d,
+    (h) => {
+      if (current() !== d) return;
+      jump(h.line - 1);
+      requestAnimationFrame(() =>
+        activeEditor()?.setSelectionRange(h.start, h.end),
+      );
+    },
+    (next, original) => {
+      if (current() !== d || d.text !== original)
+        return notify("Document changed. Search again.");
+      edit(next);
+      notify("Replaced text", "Undo", () => {
+        if (current() === d && d.text === next) edit(original);
+        else notify("Document changed since replacement.");
+      });
+    },
+    replace,
+  );
+}
 function popup(name) {
+  if (name === "Find in file") return find();
   requestId++;
   setReportStatus("");
   setMenu(name);
@@ -776,7 +1007,7 @@ function popup(name) {
   if (!dialog.open) dialog.showModal();
   requestAnimationFrame(() => {
     if (name === "Settings")
-      dialog.querySelector("nav [aria-pressed=true]")?.focus();
+      dialog.querySelector("input[type=search]")?.focus();
     else filter?.focus();
   });
 }
@@ -811,9 +1042,31 @@ function actions(name) {
     run("New JSON file", () => add(fresh("{}", "Untitled.json")), Json),
     ...s.templates.map((t) => run(t.name, () => add(fresh(t.text)))),
   ];
+  if (name === "Reset preference")
+    return Object.entries({
+      editor_word_wrap: true,
+      editor_line_numbers: false,
+      autosave: false,
+      typewriter_mode: false,
+      version_history: true,
+      auto_update: true,
+      page_width: "standard",
+      spell: true,
+      accent: "",
+    }).map(([key, value]) =>
+      run(
+        "Reset " + key.replaceAll("_", " "),
+        () => {
+          applyPrefs({ [key]: value });
+          popup("Settings");
+        },
+        Settings,
+      ),
+    );
   if (name === "New") return newDocs;
   if (name === "Spaces")
     return [
+      run("Personalize space", personalizeSpace, LayoutGrid),
       run("New space", () => nameSpace(false), Plus),
       run("Rename space", () => nameSpace(true), Edit, s.space.name),
       ...s.other_spaces.map((x) =>
@@ -827,6 +1080,19 @@ function actions(name) {
         ),
       ),
     ];
+  if (name === "Second pane")
+    return s.tabs
+      .filter((t) => t !== d && t.text != null)
+      .map((t) =>
+        run(
+          tabName(t),
+          () => {
+            s.side = t;
+            update();
+          },
+          Columns2,
+        ),
+      );
   if (name === "Tabs")
     return s.tabs.map((d, i) =>
       run(d.name, () => activate(i), i === s.active ? Check : FileText, d.path),
@@ -863,7 +1129,17 @@ function actions(name) {
       ),
     ];
   if (name === "Shortcuts")
-    return actions("Commands").filter((o) => o.hint?.includes("Ctrl"));
+    return actions("Commands")
+      .filter((o) => !s.templates.some((t) => t.name === o.label))
+      .map((o) => ({
+        ...o,
+        hint: prefs.bindings[o.label]?.hint || o.hint || "Assign",
+        action: () =>
+          bindShortcut(o, prefs.bindings, () => {
+            storePrefs();
+            update();
+          }),
+      }));
   if (name === "Format")
     return [
       ["Bold", "**", "**"],
@@ -872,6 +1148,13 @@ function actions(name) {
       ["Task", "- [ ] "],
       ["Code", "`", "`"],
       ["Quote", "> "],
+      ["Callout", "> [!NOTE]\n> "],
+      ["Code block", "\x60\x60\x60\n", "\n\x60\x60\x60\n"],
+      [
+        "Diagram",
+        "\x60\x60\x60mermaid\nflowchart LR\n  Start --> Finish\n\x60\x60\x60\n",
+      ],
+      ["Divider", "---\n"],
       ["Link", "[", "](https://)"],
       ["Table", "| Name | Value |\n| --- | --- |\n|  |  |\n"],
     ].map(([label, a, b]) => run(label, () => insert(a, b), Code));
@@ -888,6 +1171,14 @@ function actions(name) {
     ),
     run("Toggle terminal", () => terminal(), SquareTerminal, "Ctrl Shift `"),
     run("Settings", () => popup("Settings"), Settings, "Ctrl ,"),
+    run("Recover drafts", () => recover(), History),
+    run(
+      "Reopen closed tab",
+      () =>
+        closedTabs.length ? open(closedTabs.pop()) : notify("No closed files."),
+      History,
+      "Ctrl Alt T",
+    ),
   ];
   if (d?.path && root)
     list.push(
@@ -904,6 +1195,24 @@ function actions(name) {
   if (d?.text != null) {
     list.push(
       run("Find in file", () => popup("Find in file"), Search, "Ctrl F"),
+      run("Replace in file", () => find(true), Search, "Ctrl H"),
+      run(
+        s.side ? "Close second pane" : "Open second pane",
+        () => {
+          if (s.side) {
+            s.side = null;
+            update();
+          } else if (s.tabs.some((t) => t !== d && t.text != null))
+            popup("Second pane");
+          else {
+            add(fresh());
+            s.side = d;
+            update();
+          }
+        },
+        Columns2,
+      ),
+      run("Writing statistics", statistics, BookOpen),
       run("Go to line", goToLine, FileText, "Ctrl G"),
     );
     list.push(
@@ -1048,16 +1357,13 @@ function actions(name) {
                         path: d.path,
                         index,
                       });
-                      const action = await decision(
-                        "Compare version",
-                        label,
-                        [["copy", "Open as copy"]],
-                        [
-                          ["Current document", d.text],
-                          ["Saved version", text],
-                        ],
+                      review(
+                        d.text,
+                        text,
+                        "Compare " + label,
+                        "Open as copy",
+                        () => add(fresh(text, "Restored.md")),
                       );
-                      if (action === "copy") add(fresh(text, "Restored.md"));
                     },
                     History,
                     "Compare",
@@ -1108,12 +1414,36 @@ async function tableEditor() {
   const text = d.text,
     index = byteOffset(text, activeEditor()?.selectionStart ?? d.cursor ?? 0);
   const rows = await call("table", { text, index });
+  let sortColumn = 0;
+  const order = element("select", null, { ariaLabel: "Sort by column" });
+
+  order.onchange = () => (sortColumn = Number(order.value));
+  function sort(sign) {
+    rows.splice(
+      1,
+      rows.length - 1,
+      ...rows.slice(1).sort(
+        (a, b) =>
+          sign *
+          a[sortColumn].localeCompare(b[sortColumn], undefined, {
+            numeric: true,
+          }),
+      ),
+    );
+  }
+  const widths = [];
   const modal = document.createElement("dialog"),
     form = document.createElement("form");
   form.className = "table-editor";
   const table = document.createElement("table");
   function draw() {
     table.replaceChildren();
+    order.replaceChildren(
+      ...rows[0].map((title, i) =>
+        element("option", title || "Column " + (i + 1), { value: String(i) }),
+      ),
+    );
+    order.value = String(sortColumn);
     rows.forEach((row) => {
       const tr = table.insertRow();
       row.forEach((value, c) => {
@@ -1121,13 +1451,52 @@ async function tableEditor() {
         input.value = value;
         input.ariaLabel = "Row " + (tr.rowIndex + 1) + ", column " + (c + 1);
         input.oninput = () => (row[c] = input.value);
-        tr.insertCell().append(input);
+        input.onpaste = (e) => {
+          const pasted = e.clipboardData.getData("text/plain");
+          if (!pasted.includes("\t")) return;
+          e.preventDefault();
+          const grid = pasted
+            .trimEnd()
+            .split(/\r?\n/)
+            .map((line) => line.split("\t"));
+          const width = Math.max(
+            rows[0].length,
+            ...grid.map((row) => c + row.length),
+          );
+          while (rows.length < tr.rowIndex + grid.length) rows.push([]);
+          for (const r of rows) while (r.length < width) r.push("");
+          grid.forEach((r, i) =>
+            r.forEach((v, j) => (rows[tr.rowIndex + i][c + j] = v)),
+          );
+          draw();
+        };
+        const cell = tr.insertCell();
+        if (widths[c]) input.style.width = widths[c] + "px";
+        cell.append(input);
+        if (!tr.rowIndex) {
+          const range = element("input", null, {
+            type: "range",
+            min: 90,
+            max: 420,
+            value: widths[c] || 170,
+            ariaLabel: "Width of column " + (c + 1),
+          });
+          range.style.cssText = "display:block;width:80px;min-width:0";
+          range.oninput = () => {
+            widths[c] = Number(range.value);
+            for (const r of table.rows)
+              r.cells[c].firstChild.style.width = range.value + "px";
+          };
+          cell.append(range);
+        }
       });
     });
   }
   draw();
-  form.append(table);
+  form.append(table, order);
   for (const [label, fn] of [
+    ["Sort ↑", () => sort(1)],
+    ["Sort ↓", () => sort(-1)],
     ["Add row", () => rows.push(rows[0].map(() => ""))],
     ["Add column", () => rows.forEach((r) => r.push(""))],
     ["Cancel", () => modal.close()],
@@ -1151,6 +1520,7 @@ async function tableEditor() {
   }
   form.onsubmit = (e) => e.preventDefault();
   modal.onclose = () => modal.remove();
+  modal.setAttribute("aria-label", "Edit table");
   modal.append(form);
   document.querySelector("main").append(modal);
   modal.showModal();
@@ -1183,6 +1553,13 @@ function editorKeys(e) {
 }
 function choose(o) {
   if (o) {
+    if (menu() === "Commands") {
+      prefs.usage[o.label] = {
+        count: (prefs.usage[o.label]?.count || 0) + 1,
+        last: Date.now(),
+      };
+      storePrefs();
+    }
     dismiss();
     o.action();
   }
@@ -1228,31 +1605,12 @@ function App() {
           .toLowerCase()
           .includes(query().trim().toLowerCase()),
       );
-    if (m === "Find in file") {
-      const q = query().toLowerCase();
-      if (!q) return [];
-      const hits = [];
-      for (const [line, value] of (doc()?.text || "").split("\n").entries()) {
-        const col = value.toLowerCase().indexOf(q);
-        if (col >= 0)
-          hits.push(
-            option(
-              value.trim(),
-              () => {
-                jump(line);
-                const start = current().cursor + col;
-                requestAnimationFrame(() =>
-                  activeEditor()?.setSelectionRange(start, start + q.length),
-                );
-              },
-              Search,
-              "Line " + (line + 1),
-            ),
-          );
-        if (hits.length >= 200) break;
-      }
-      return hits;
-    }
+    if (m === "Commands" || m === "Quick open")
+      return ranked(
+        actions(m),
+        query(),
+        m === "Commands" ? prefs.usage : {},
+      ).slice(0, 150);
     const q = query().toLowerCase();
     return actions(m)
       .filter((x) => (x.label + " " + x.hint).toLowerCase().includes(q))
@@ -1365,7 +1723,10 @@ function App() {
     </div>
   );
   return (
-    <main class={state().dark_mode ? "dark" : ""}>
+    <main
+      class={state().dark_mode ? "dark" : ""}
+      style={{ "--accent": state().settings && (prefs.accent || undefined) }}
+    >
       <Show when={!state().focus}>
         <header
           onMouseDown={(e) => {
@@ -1402,6 +1763,23 @@ function App() {
               {(d, i) => (
                 <div
                   class="tab"
+                  draggable={true}
+                  onDragStart={(e) => {
+                    dragged = d;
+                    e.dataTransfer.setData("text/plain", d.name);
+                    e.dataTransfer.effectAllowed = "move";
+                  }}
+                  onDragOver={(e) => {
+                    if (dragged) e.preventDefault();
+                  }}
+                  onDrop={(e) => {
+                    if (dragged) {
+                      e.preventDefault();
+                      moveTab(dragged, i());
+                      dragged = null;
+                    }
+                  }}
+                  onDragEnd={() => (dragged = null)}
                   onAuxClick={(e) => {
                     if (e.button === 1) close(d);
                   }}
@@ -1424,6 +1802,10 @@ function App() {
                         )
                       ) {
                         e.preventDefault();
+                        if (e.shiftKey && e.altKey) {
+                          moveTab(d, i() + (e.key === "ArrowLeft" ? -1 : 1));
+                          return;
+                        }
                         activate(
                           e.key === "Home"
                             ? 0
@@ -1507,6 +1889,11 @@ function App() {
           <aside>
             <div class="bar">
               <button class="space" onClick={() => popup("Spaces")}>
+                <span
+                  style={{ color: prefs.spaces[state().space?.name]?.color }}
+                >
+                  {prefs.spaces[state().space?.name]?.icon}
+                </span>
                 <span>{state().space.name}</span>
                 {icon(ChevronDown, 13)}
               </button>
@@ -1530,9 +1917,17 @@ function App() {
               {icon(Search)} Find a file <kbd>Ctrl P</kbd>
             </button>
             <div class="tree">
+              <Show when={state().recent_paths.length}>
+                <details>
+                  <summary>Recent files</summary>
+                  <For each={state().recent_paths.slice(0, 10)}>{row}</For>
+                </details>
+              </Show>
               <Show when={state().pinned_paths?.length}>
-                <h4>Pinned</h4>
-                <For each={state().pinned_paths}>{row}</For>
+                <details open>
+                  <summary>Pinned</summary>
+                  <For each={state().pinned_paths}>{row}</For>
+                </details>
               </Show>
               <Show
                 when={state().space.root_dir}
@@ -1543,7 +1938,10 @@ function App() {
                 <h4 title={state().space.root_dir}>
                   {fileName(state().space.root_dir)}
                 </h4>
-                <Tree paths={state().files} depth={0} />
+                <details open>
+                  <summary>Files</summary>
+                  <Tree paths={state().files} depth={0} />
+                </details>
                 <Show when={!state().files.length}>
                   <p>No supported files</p>
                 </Show>
@@ -1649,7 +2047,8 @@ function App() {
             aria-label={doc()?.name || "Home"}
             style={{
               "--page": { standard: "820px", wide: "1020px", full: "100%" }[
-                state().settings?.page_width
+                prefs.spaces[state().space?.name]?.width ||
+                  state().settings?.page_width
               ],
               "--zoom": doc()?.zoom || 1,
             }}
@@ -1688,7 +2087,32 @@ function App() {
                     placeholder={
                       doc()?.kind === "Markdown" ? "Start writing…" : undefined
                     }
-                    spellcheck={false}
+                    spellcheck={
+                      state().tabs &&
+                      prefs.spell &&
+                      ["Markdown", "PlainText"].includes(doc()?.kind)
+                    }
+                    onSelect={(e) => showPosition(e.currentTarget)}
+
+                    onClick={(e) => showPosition(e.currentTarget)}
+                    onPaste={(e) => {
+                      if (doc()?.kind !== "Markdown") return;
+                      const el = e.currentTarget,
+                        converted = pasteMarkdown(
+                          e.clipboardData.getData("text/plain"),
+                          el.value.slice(el.selectionStart, el.selectionEnd),
+                        );
+                      if (converted) {
+                        e.preventDefault();
+                        el.setRangeText(
+                          converted,
+                          el.selectionStart,
+                          el.selectionEnd,
+                          "end",
+                        );
+                        edit(el.value);
+                      }
+                    }}
                     wrap={state().settings.editor_word_wrap ? "soft" : "off"}
                     value={doc()?.text ?? ""}
                     onKeyDown={editorKeys}
@@ -1698,6 +2122,7 @@ function App() {
                       if (nums) nums.scrollTop = e.target.scrollTop;
                     }}
                     onKeyUp={(e) => {
+                      showPosition(e.currentTarget);
                       if (s.settings.typewriter_mode && e.key === "Enter")
                         e.target.scrollTop =
                           e.target.value
@@ -1753,6 +2178,40 @@ function App() {
                   )}
                 </div>
               </Show>
+            </Show>
+            <Show
+              when={state().side && state().side !== doc() && !state().focus}
+            >
+              <div class="side-editor">
+                <div class="bar">
+                  <span>{state().side?.name}</span>
+                  <div class="grow" />
+                  <button onClick={() => save(false, s.side)}>Save</button>
+                  <Button
+                    name="Close second pane"
+                    icon={X}
+                    click={() => {
+                      s.side = null;
+                      update();
+                    }}
+                  />
+                </div>
+                <textarea
+                  aria-label="Second document"
+                  value={state().side?.text ?? ""}
+                  onInput={(e) => edit(e.currentTarget.value, s.side)}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (
+                      (e.ctrlKey || e.metaKey) &&
+                      e.key.toLowerCase() === "s"
+                    ) {
+                      e.preventDefault();
+                      save(false, s.side);
+                    }
+                  }}
+                />
+              </div>
             </Show>
           </section>
           <div class="bottom" hidden={!state().showTerm || state().focus}>
@@ -1843,10 +2302,14 @@ function App() {
           </button>
           <div class="grow" />
           <Show when={doc()?.text != null}>
-            <small>
+            <button title="Go to line (Ctrl G)" onClick={goToLine}>
+              {position()}
+            </button>
+            <button title="Writing statistics" onClick={statistics}>
               {wordCount().toLocaleString()}{" "}
-              {wordCount() === 1 ? "word" : "words"}
-            </small>
+              {wordCount() === 1 ? "word" : "words"} ·{" "}
+              {Math.ceil(wordCount() / 220)} min
+            </button>
             <button onClick={() => popup("View")}>
               {doc()?.encoding || "View options"}
             </button>
@@ -1891,8 +2354,36 @@ function App() {
             </nav>
           </Show>
           <Show when={menu() === "Settings"}>
+            <div class="bar">
+              {icon(Search)}
+              <input
+                type="search"
+                aria-label="Search settings"
+                placeholder="Search settings"
+                onInput={(e) =>
+                  filterSettings(
+                    dialog.querySelector(".preferences"),
+                    e.currentTarget.value,
+                  )
+                }
+              />
+            </div>
             <div class="preferences">
               <h3>Appearance</h3>
+              <label>
+                Accent color
+                <select
+                  value={(state().settings && prefs.accent) || ""}
+                  onChange={(e) =>
+                    applyPrefs({ accent: e.currentTarget.value })
+                  }
+                >
+                  <option value="">Default blue</option>
+                  <option value="#367f75">Jade</option>
+                  <option value="#9566c4">Violet</option>
+                  <option value="#b26137">Copper</option>
+                </select>
+              </label>
               <label>
                 Theme
                 <select
@@ -1918,6 +2409,18 @@ function App() {
                 </select>
               </label>
               <h3>Editor</h3>
+              <label>
+                Spell checking
+                <input
+                  type="checkbox"
+                  checked={state().settings && prefs.spell}
+                  onChange={(e) => {
+                    prefs.spell = e.currentTarget.checked;
+                    storePrefs();
+                    update();
+                  }}
+                />
+              </label>
               <Preference setting="editor_word_wrap" label="Wrap long lines" />
               <Preference
                 setting="editor_line_numbers"
@@ -1928,6 +2431,25 @@ function App() {
                 label="Typewriter mode"
                 detail="Center the current line when you press Enter."
               />
+              <h3>Preferences</h3>
+              <button
+                onClick={() =>
+                  transferSettings(
+                    {
+                      ...s.settings,
+                      dark_mode: s.dark_mode,
+                      spell: prefs.spell,
+                      accent: prefs.accent,
+                    },
+                    applyPrefs,
+                  )
+                }
+              >
+                Import or export settings
+              </button>
+              <button onClick={() => popup("Reset preference")}>
+                Reset a preference…
+              </button>
               <h3>Files</h3>
               <Preference
                 setting="autosave"
@@ -2063,7 +2585,20 @@ function App() {
         </div>
       </dialog>
       <Show when={notice()}>
-        <output role="status">{notice()}</output>
+        <output role="status">
+          {notice()?.message}
+          <Show when={notice()?.action}>
+            <button
+              onClick={() => {
+                const fn = notice().action;
+                setNotice("");
+                fn();
+              }}
+            >
+              {notice()?.label}
+            </button>
+          </Show>
+        </output>
       </Show>
     </main>
   );
@@ -2078,6 +2613,7 @@ window.requestQuit = async () => {
     if (dirty(d)) activate(s.tabs.indexOf(d));
     if (!(await allowClose(d))) return;
   }
+  await Promise.all(allTabs().map(removeDraft));
   remember();
   update(true);
   call("quit");
@@ -2089,11 +2625,9 @@ window.addEventListener("keydown", (e) => {
     document.querySelector("dialog[open]")
   )
     return;
-  const k = e.key.toLowerCase(),
-    d = current(),
+  const d = current(),
     ctrl = e.ctrlKey || e.metaKey;
-  const combo =
-    (ctrl ? "c" : "") + (e.shiftKey ? "s" : "") + (e.altKey ? "a" : "") + k;
+  const combo = shortcut(e);
   const command = (label) =>
     actions("Commands")
       .find((x) => x.label === label)
@@ -2154,6 +2688,7 @@ window.addEventListener("keydown", (e) => {
     });
   if (d?.text != null)
     Object.assign(shortcuts, {
+      ch: () => find(true),
       ce: () => mode(d.mode === "Edit" ? "Preview" : "Edit"),
       cd: () => transform("Duplicate lines"),
       cj: () => transform("Join lines"),
@@ -2173,6 +2708,16 @@ window.addEventListener("keydown", (e) => {
       },
       cg: goToLine,
     });
+  const binding = Object.entries(prefs.bindings).find(
+    ([, v]) => v.code === combo,
+  );
+  if (binding) {
+    e.preventDefault();
+    const option = actions("Commands").find((o) => o.label === binding[0]);
+    if (option) option.action();
+    else notify("That command isn't available here.");
+    return;
+  }
   if (Object.hasOwn(shortcuts, combo)) {
     e.preventDefault();
     shortcuts[combo]();

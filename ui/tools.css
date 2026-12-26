@@ -1,0 +1,153 @@
+.tool {
+  width: min(590px, 94vw);
+  max-height: 80dvh;
+  overflow: auto;
+}
+.tool > header {
+  background: none;
+  border: 0;
+  height: auto;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  padding: 0;
+  gap: 10px;
+}
+.tool > header h2 {
+  margin: 0;
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+.tool button {
+  border: 1px solid var(--line);
+  padding-inline: 10px;
+}
+.tool-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.tool-actions input {
+  flex: 1;
+  min-width: 130px;
+  border: 1px solid var(--line);
+  padding: 7px;
+  border-radius: 6px;
+}
+.tool [role="status"] {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 10px 0;
+}
+.matches {
+  max-height: 35dvh;
+  overflow: auto;
+}
+.matches button {
+  width: 100%;
+  border: none;
+  text-align: left;
+  display: block;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.matches small {
+  display: inline-block;
+  min-width: 64px;
+  color: var(--muted);
+}
+.changes {
+  max-height: 43dvh;
+  overflow: auto;
+  font:
+    13px/1.6 Consolas,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.changes del,
+.changes ins {
+  display: block;
+  padding: 6px 10px;
+  text-decoration: none;
+  border-inline-start: 3px solid;
+}
+.changes del {
+  background: #da383819;
+  border-color: #d05050;
+}
+.changes ins {
+  background: #1795441c;
+  border-color: #239652;
+}
+.tool progress {
+  width: 100%;
+  accent-color: var(--accent);
+  margin-bottom: 12px;
+}
+output button {
+  display: inline-flex;
+  text-decoration: underline;
+  margin-left: 8px;
+}
+@media (max-width: 540px) {
+  .status button[title="Writing statistics"] {
+    display: none;
+  }
+  .tool {
+    padding: 14px;
+  }
+}
+.side-editor {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  border-inline-start: 1px solid var(--line);
+}
+.side-editor textarea {
+  width: 100%;
+  flex: 1;
+  resize: none;
+  padding: 20px;
+  outline: none;
+  line-height: 1.65;
+  font-family: Consolas, monospace;
+}
+.tool .matches mark {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: inherit;
+  font-weight: 600;
+}
+.tool .tool-actions button {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 680px) {
+  .side-editor {
+    border-inline-start: none;
+    border-top: 1px solid var(--line);
+  }
+}
+.preferences[data-empty="true"]::after {
+  content: "No matching settings";
+  display: block;
+  color: var(--muted);
+  padding: 10px;
+}
+.tool textarea {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 10px;
+  resize: vertical;
+}
+.tool select {
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  padding: 7px;
+}
