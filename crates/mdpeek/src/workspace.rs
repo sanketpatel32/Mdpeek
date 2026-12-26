@@ -337,6 +337,14 @@ pub fn apply_replacements(
 }
 
 pub fn write_file_atomically(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    // Replace the selected file, preserving a symlink used to open it.
+    let target;
+    let path = if path.is_symlink() {
+        target = path.canonicalize()?;
+        &target
+    } else {
+        path
+    };
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -399,6 +407,19 @@ pub fn write_file_atomically(path: &Path, contents: impl AsRef<[u8]>) -> std::io
 #[cfg(test)]
 mod replacement_tests {
     use super::{apply_replacements, collect_workspace_tasks};
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_an_explicitly_opened_symlink_preserves_the_link() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("note.md");
+        let link = root.path().join("shortcut.md");
+        std::fs::write(&path, "old").unwrap();
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        super::write_file_atomically(&link, "new").unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "new");
+    }
 
     #[cfg(unix)]
     #[test]

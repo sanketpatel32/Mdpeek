@@ -6,7 +6,10 @@ use std::{
 
 use markdown::mdast::Node;
 
-use crate::{document::parse_markdown_root, settings::file_identity};
+use crate::{
+    document::{parse_markdown_root, percent_decode},
+    settings::file_identity,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrokenLink {
@@ -59,12 +62,15 @@ fn markdown_targets(line: &str) -> Vec<String> {
         .collect()
 }
 
-fn wiki_targets(text: &str) -> impl Iterator<Item = (usize, &str)> {
+fn wiki_regex() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
-    let regex = RE.get_or_init(|| {
+    RE.get_or_init(|| {
         regex::Regex::new(r"\[\[([^\]|\r\n]+)(?:\|([^\]\r\n]+))?\]]").expect("wiki link regex")
-    });
-    regex
+    })
+}
+
+fn wiki_targets(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    wiki_regex()
         .captures_iter(text)
         .filter_map(|captures| Some((captures.get(0)?.start(), captures.get(1)?.as_str().trim())))
 }
@@ -156,6 +162,26 @@ pub(crate) fn backlink_offsets(
     offsets
 }
 
+pub(crate) fn wiki_links(source: &str) -> Vec<regex::Captures<'_>> {
+    let mut result = Vec::new();
+    if !source.contains("[[") {
+        return result;
+    }
+    if let Some(tree) = parse_markdown_root(source) {
+        let definitions = HashMap::new();
+        for node in &tree.children {
+            visit_links(node, source, &definitions, &mut |_, offset, kind| {
+                if kind == LinkKind::Wiki
+                    && let Some(link) = wiki_regex().captures_at(source, offset)
+                {
+                    result.push(link);
+                }
+            });
+        }
+    }
+    result
+}
+
 fn collect_link_definitions<'a>(node: &'a Node, definitions: &mut HashMap<&'a str, &'a str>) {
     if let Node::Definition(definition) = node {
         definitions
@@ -213,26 +239,6 @@ fn visit_links(
     }
 }
 
-fn percent_decode(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%'
-            && index + 2 < bytes.len()
-            && let Ok(digits) = std::str::from_utf8(&bytes[index + 1..index + 3])
-            && let Ok(hex) = u8::from_str_radix(digits, 16)
-        {
-            decoded.push(hex);
-            index += 3;
-        } else {
-            decoded.push(bytes[index]);
-            index += 1;
-        }
-    }
-    String::from_utf8_lossy(&decoded).into_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,6 +257,11 @@ mod tests {
                 source.find("[PLAN REF]").unwrap(),
             ]
         );
+    }
+
+    #[test]
+    fn malformed_hex_escapes_stay_literal() {
+        assert_eq!(percent_decode("%+1%zz%2%"), "%+1%zz%2%");
     }
 
     #[test]

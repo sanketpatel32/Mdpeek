@@ -2,8 +2,6 @@ use std::{borrow::Cow, io::Read as _, path::Path};
 
 use anyhow::{Result, ensure};
 
-use crate::document::DocumentKind;
-
 pub const MAX_TEXT_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -135,10 +133,7 @@ pub fn read_text(path: &Path) -> Result<(String, TextFormat)> {
         bytes.len() as u64 <= MAX_TEXT_BYTES,
         "File exceeds the 32 MiB editing limit"
     );
-    match DocumentKind::from_path(path) {
-        DocumentKind::PlainText | DocumentKind::Json => TextFormat::decode(bytes),
-        _ => Ok((String::from_utf8(bytes)?, TextFormat::default())),
-    }
+    TextFormat::decode(bytes)
 }
 
 #[cfg(test)]
@@ -174,10 +169,59 @@ mod tests {
     }
 
     #[test]
+    fn bom_only_utf16_round_trips_and_line_ending_labels_follow_the_text() {
+        for (bytes, label) in [
+            (vec![0xff, 0xfe], "UTF-16 LE"),
+            (vec![0xfe, 0xff], "UTF-16 BE"),
+        ] {
+            let (text, format) = TextFormat::decode(bytes.clone()).unwrap();
+            assert_eq!(text, "");
+            assert_eq!(format.label(), label);
+            assert_eq!(format.encode(&text).as_ref(), bytes);
+        }
+        let (text, crlf) = TextFormat::decode(b"a\r\nb\r\n".to_vec()).unwrap();
+        assert_eq!(text, "a\nb\n");
+        assert_eq!(crlf.line_ending(), "CRLF");
+        let (_, lf) = TextFormat::decode(b"a\rb".to_vec()).unwrap();
+        assert_eq!(lf.line_ending(), "LF");
+    }
+
+    #[test]
+    fn editable_formats_round_trip_boms_and_windows_newlines() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["file.md", "file.rs", "file.csv"] {
+            let path = dir.path().join(name);
+            for bytes in [b"\xef\xbb\xbfA\r\n".as_slice(), b"\xff\xfeA\0\r\0\n\0"] {
+                std::fs::write(&path, bytes).unwrap();
+                let (text, format) = read_text(&path).unwrap();
+                assert_eq!(text, "A\n");
+                assert_eq!(format.encode(&text).as_ref(), bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn read_text_decodes_utf16_plain_text_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        let format = TextFormat {
+            encoding: Encoding::Utf16Le,
+            crlf: true,
+            mixed: false,
+        };
+        std::fs::write(&path, format.encode("日本語\nsecond\n")).unwrap();
+        let (text, detected) = read_text(&path).unwrap();
+        assert_eq!(text, "日本語\nsecond\n");
+        assert_eq!(detected, format);
+    }
+
+    #[test]
     fn invalid_text_never_becomes_replacement_characters() {
         for bytes in [
             vec![255, 254, 65],
             vec![254, 255, 216, 0],
+            vec![255, 254, 0, 0],
+            vec![0, 0, 254, 255],
             vec![255],
             vec![0, 65],
         ] {

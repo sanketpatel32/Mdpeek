@@ -4,7 +4,6 @@ use std::{
     io::Read as _,
     ops::Range,
     path::{Path, PathBuf},
-    sync::OnceLock,
     time::SystemTime,
 };
 
@@ -38,6 +37,7 @@ use crate::{
     pdf_view::PdfView,
     settings::{DocumentPosition, PageWidth, file_identity},
     spreadsheet::{Sheet, Workbook},
+    workspace::write_file_atomically,
 };
 
 use crate::text_file::{MAX_TEXT_BYTES, TextFormat, read_text};
@@ -193,10 +193,7 @@ impl Outline {
             .iter()
             .map(|task| format!("- [ ] {}", task.title))
             .collect::<Vec<_>>()
-            .join(
-                "
-",
-            )
+            .join("\n")
     }
 }
 
@@ -709,10 +706,7 @@ impl DocumentView {
         }
         self.editor.update(cx, |editor, cx| {
             let value = editor.value();
-            let mut offset = offset.min(value.len());
-            while offset > 0 && !value.is_char_boundary(offset) {
-                offset -= 1;
-            }
+            let offset = value.floor_char_boundary(offset);
             let mut line = 0u32;
             let mut character = 0u32;
             for ch in value[..offset].chars() {
@@ -798,20 +792,16 @@ impl DocumentView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut value = self.editor.read(cx).value().to_string();
-        if marker_range.end > value.len()
-            || !value.is_char_boundary(marker_range.start)
-            || !value.is_char_boundary(marker_range.end)
-        {
+        let value = self.editor.read(cx).value();
+        let Some(range) = task_marker_range(value.as_ref(), marker_range) else {
             return;
-        }
-        value.replace_range(marker_range, if checked { "[x]" } else { "[ ]" });
-        self.editor.update(cx, |editor, cx| {
-            editor.set_value(value.clone(), window, cx);
-        });
-        self.dirty = value != self.saved_value;
-        self.refresh_preview(&value, cx);
-        cx.notify();
+        };
+        self.replace_range(
+            range,
+            if checked { "[x]" } else { "[ ]" }.to_string(),
+            window,
+            cx,
+        );
     }
 
     pub fn table_at_cursor(&self, cx: &App) -> Option<crate::table::MarkdownTable> {
@@ -1036,13 +1026,7 @@ impl DocumentView {
         if self.version_history_setting && kind == DocumentKind::Markdown {
             let _ = crate::history::record_previous_version(&path, &value, force_version);
         }
-        let format = if matches!(kind, DocumentKind::PlainText | DocumentKind::Json) {
-            self.text_format
-        } else {
-            TextFormat::default()
-        };
-        std::fs::write(&path, format.encode(&value))?;
-        self.text_format = format;
+        write_file_atomically(&path, self.text_format.encode(&value))?;
         if kind != self.kind {
             self.kind = kind;
             if kind != DocumentKind::Markdown {
@@ -1518,7 +1502,7 @@ impl DocumentView {
                         .unwrap_or_else(|| PathBuf::from("."));
                     move |uri| {
                         let raw = uri.as_ref();
-                        let path = PathBuf::from(raw.strip_prefix("file://").unwrap_or(raw));
+                        let path = image_path(raw);
                         let path = if path.is_absolute() {
                             path
                         } else {
@@ -1554,7 +1538,7 @@ impl DocumentView {
                         }
                         if let Some(encoded) = url.strip_prefix("mdpeek-wiki:") {
                             let Some(owner) = owner.clone() else { return };
-                            let target = decode_wiki_target(encoded);
+                            let target = percent_decode(encoded);
                             if let Some(path) = crate::links::preview_link_path(
                                 target.trim(),
                                 base.as_deref(),
@@ -1927,6 +1911,18 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
+fn image_path(raw: &str) -> PathBuf {
+    let Some(uri) = raw.strip_prefix("file://") else {
+        return PathBuf::from(raw);
+    };
+    #[cfg(windows)]
+    let uri = match uri.as_bytes() {
+        [b'/', drive, b':', b'/', ..] if drive.is_ascii_alphabetic() => &uri[1..],
+        _ => uri,
+    };
+    PathBuf::from(percent_decode(uri))
+}
+
 fn percent_encoded_byte(bytes: &[u8], index: usize) -> Option<u8> {
     if bytes.get(index) != Some(&b'%') {
         return None;
@@ -1936,7 +1932,7 @@ fn percent_encoded_byte(bytes: &[u8], index: usize) -> Option<u8> {
     Some(high * 16 + low)
 }
 
-fn percent_decode(value: &str) -> String {
+pub(crate) fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -1952,44 +1948,40 @@ fn percent_decode(value: &str) -> String {
     String::from_utf8_lossy(&decoded).to_string()
 }
 
-fn table_to_csv(headers: &[String], rows: &[Vec<String>]) -> String {
-    let field = |cell: &str| {
-        if cell.contains(['"', ',', '\n']) {
-            format!("\"{}\"", cell.replace('"', "\"\""))
-        } else {
-            cell.to_string()
-        }
-    };
-    let line = |cells: &[String]| {
-        cells
-            .iter()
-            .map(|cell| field(cell))
-            .collect::<Vec<_>>()
-            .join(",")
-    };
-    std::iter::once(line(headers))
-        .chain(rows.iter().map(|row| line(row)))
+fn delimited_table(
+    headers: &[String],
+    rows: &[Vec<String>],
+    separator: &str,
+    field: impl Fn(&str) -> String,
+) -> String {
+    std::iter::once(headers)
+        .chain(rows.iter().map(Vec::as_slice))
+        .map(|row| {
+            row.iter()
+                .map(|cell| field(cell))
+                .collect::<Vec<_>>()
+                .join(separator)
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
 
+fn table_to_csv(headers: &[String], rows: &[Vec<String>]) -> String {
+    delimited_table(headers, rows, ",", |cell| {
+        if cell.contains(['"', ',', '\n', '\r']) {
+            format!("\"{}\"", cell.replace('"', "\"\""))
+        } else {
+            cell.to_string()
+        }
+    })
+}
+
 fn table_to_tsv(headers: &[String], rows: &[Vec<String>]) -> String {
-    let field = |cell: &str| {
+    delimited_table(headers, rows, "\t", |cell| {
         cell.replace('\t', "\\t")
             .replace('\n', "\\n")
             .replace('\r', "\\r")
-    };
-    let line = |cells: &[String]| {
-        cells
-            .iter()
-            .map(|cell| field(cell))
-            .collect::<Vec<_>>()
-            .join("\t")
-    };
-    std::iter::once(line(headers))
-        .chain(rows.iter().map(|row| line(row)))
-        .collect::<Vec<_>>()
-        .join("\n")
+    })
 }
 
 fn uses_mdx_extensions(path: Option<&Path>) -> bool {
@@ -2137,19 +2129,48 @@ pub(crate) fn rewrite_json(source: &str, compact: bool) -> Result<String> {
     Ok(result)
 }
 
+fn wiki_link_markup(captures: &regex::Captures<'_>) -> String {
+    let target = captures.get(1).map(|m| m.as_str()).unwrap_or_default();
+    let label = captures.get(2).map(|m| m.as_str()).unwrap_or(target);
+    format!("[{label}](mdpeek-wiki:{})", encode_wiki_target(target))
+}
+
 fn expand_wiki_links(source: &str) -> Cow<'_, str> {
-    if !source.contains("[[") {
+    let links = crate::links::wiki_links(source);
+    if links.is_empty() {
         return Cow::Borrowed(source);
     }
-    static WIKI_RE: OnceLock<regex::Regex> = OnceLock::new();
-    let regex = WIKI_RE.get_or_init(|| {
-        regex::Regex::new(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]]").expect("wiki link regex")
-    });
-    regex.replace_all(source, |captures: &regex::Captures<'_>| {
-        let target = captures.get(1).map(|m| m.as_str()).unwrap_or_default();
-        let label = captures.get(2).map(|m| m.as_str()).unwrap_or(target);
-        format!("[{label}](mdpeek-wiki:{})", encode_wiki_target(target))
-    })
+    let mut output = String::with_capacity(source.len());
+    let mut cursor = 0;
+    for captures in links {
+        let link = captures.get(0).unwrap();
+        output.push_str(&source[cursor..link.start()]);
+        output.push_str(&wiki_link_markup(&captures));
+        cursor = link.end();
+    }
+    output.push_str(&source[cursor..]);
+    Cow::Owned(output)
+}
+
+// A task marker is always three ASCII bytes. Reject stale or overlapping preview ranges.
+fn task_marker_range(source: &str, rendered: Range<usize>) -> Option<Range<usize>> {
+    if rendered.len() != 3 {
+        return None;
+    }
+    let mut start = rendered.start;
+    for captures in crate::links::wiki_links(source) {
+        let link = captures.get(0)?;
+        if link.start() >= start + 3 {
+            break;
+        }
+        let expanded = wiki_link_markup(&captures).len();
+        if start < link.start() + expanded {
+            return None;
+        }
+        start -= expanded - link.len();
+    }
+    let range = start..start + 3;
+    matches!(source.get(range.clone()), Some("[ ]" | "[x]" | "[X]")).then_some(range)
 }
 
 fn encode_wiki_target(target: &str) -> String {
@@ -2162,22 +2183,6 @@ fn encode_wiki_target(target: &str) -> String {
         }
     }
     out
-}
-
-fn decode_wiki_target(encoded: &str) -> String {
-    let bytes = encoded.as_bytes();
-    let mut out = Vec::new();
-    let mut ix = 0;
-    while ix < bytes.len() {
-        if let Some(value) = percent_encoded_byte(bytes, ix) {
-            out.push(value);
-            ix += 3;
-            continue;
-        }
-        out.push(bytes[ix]);
-        ix += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn check_disk_version(path: &Path, saved: &[u8]) -> Result<()> {
@@ -2299,9 +2304,56 @@ mod tests {
     }
 
     #[test]
+    fn file_images_decode_spaces_but_relative_paths_stay_literal() {
+        assert_eq!(super::image_path("a%20b.png"), Path::new("a%20b.png"));
+        let absolute = super::image_path("file:///C:/a%20b.png");
+        assert!(absolute.is_absolute());
+        assert_eq!(absolute.file_name().unwrap(), "a b.png");
+    }
+
+    #[test]
+    fn table_exports_handle_carriage_returns_and_delimiters() {
+        let headers = ["a".to_owned(), "b".to_owned()];
+        let rows = [vec!["one\rtwo".to_owned(), "a,\tb".to_owned()]];
+        assert_eq!(
+            super::table_to_csv(&headers, &rows),
+            "a,b\n\"one\rtwo\",\"a,\tb\""
+        );
+        assert_eq!(
+            super::table_to_tsv(&headers, &rows),
+            "a\tb\none\\rtwo\ta,\\tb"
+        );
+    }
+
+    #[test]
     fn percent_decode_does_not_slice_through_utf8() {
         assert_eq!(percent_decode("100%完了"), "100%完了");
         assert_eq!(percent_decode("caf%C3%A9"), "café");
+    }
+
+    #[test]
+    fn wiki_links_leave_escaped_and_code_examples_alone() {
+        let source = "\\[[a]] and `[[b]]`\n\n~~~\n[[c]]\n~~~\n\n[[d]]";
+        assert_eq!(
+            super::expand_wiki_links(source),
+            source.replace("[[d]]", "[d](mdpeek-wiki:d)")
+        );
+    }
+
+    #[test]
+    fn task_toggles_map_preview_offsets_back_past_wiki_links() {
+        let source = "[[Atlas|Field guide]]\n\n- [ ] Write\n\n- [X] Done\n\n[[B]]";
+        let rendered = super::expand_wiki_links(source).into_owned();
+        for marker in ["[ ]", "[X]"] {
+            let start = rendered.find(marker).unwrap();
+            let range = super::task_marker_range(source, start..start + 3).unwrap();
+            assert_eq!(&source[range], marker);
+        }
+        let inside = rendered.find("ield").unwrap();
+        assert_eq!(super::task_marker_range(source, inside..inside + 3), None);
+        // Without wiki links the preview range is the source range.
+        assert_eq!(super::task_marker_range("- [ ] Write", 2..5), Some(2..5));
+        assert_eq!(super::task_marker_range("- [ ] Write", 0..3), None);
     }
 }
 

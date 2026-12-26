@@ -30,10 +30,16 @@ pub fn record_previous_version(
     {
         return Ok(false);
     }
-    let previous = match std::fs::read_to_string(source_path) {
-        Ok(previous) => previous,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
+    let previous = match crate::text_file::read_text(source_path) {
+        Ok((previous, _)) => previous,
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(std::io::Error::other(error)),
     };
     if previous == replacement {
         return Ok(false);
