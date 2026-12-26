@@ -176,3 +176,36 @@ output button {
 .tool .tool-actions small {
   padding-inline-end: 12px;
 }
+.blocks {
+  max-height: 48dvh;
+  overflow: auto;
+}
+.blocks .tool-actions {
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.blocks span {
+  flex: 1;
+  cursor: grab;
+}
+.tool > input,
+.tool > textarea {
+  margin-bottom: 8px;
+}
+.tool > img {
+  display: block;
+  max-width: 100%;
+  max-height: 30dvh;
+  margin: auto;
+}
+.tool > label {
+  display: block;
+  margin: 14px 0;
+}
+.tool > label input[type="checkbox"] {
+  appearance: auto;
+}
+.tool > header {
+  -webkit-app-region: no-drag;
+}

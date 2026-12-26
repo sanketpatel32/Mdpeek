@@ -1,8 +1,8 @@
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
 mod annotation;
-mod assistant;
 mod app;
+mod assistant;
 mod completion;
 mod desktop;
 mod dialogs;

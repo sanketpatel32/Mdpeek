@@ -1,3 +1,10 @@
+import {
+  manageExtensions,
+  assist,
+  arrangeBlocks,
+  htmlMarkdown,
+  attachImage,
+} from "./authoring.js";
 import { calendar, inbox, previewFile, library, gitDiff } from "./workspace.js";
 import {
   shortcut,
@@ -201,9 +208,32 @@ function showPosition(el) {
       (before.length - before.lastIndexOf("\n")),
   );
 }
+function diagnostics() {
+  const modal = tool("Diagnostics");
+  const nav = performance.getEntriesByType("navigation")[0];
+  const info = [
+    [
+      "Interface loaded",
+      nav?.loadEventEnd ? Math.round(nav.loadEventEnd) + " ms" : "Unavailable",
+    ],
+    ["Open documents", allTabs().length],
+    ["Indexed files", s.files.length],
+    [
+      "JavaScript heap",
+      performance.memory
+        ? Math.round(performance.memory.usedJSHeapSize / 1048576) + " MiB"
+        : "Unavailable",
+    ],
+    ["Native connection", window.ipc ? "Connected" : "Browser preview"],
+  ];
+  for (const [label, value] of info)
+    modal.append(element("p", label + " · " + value));
+  modal.showModal();
+}
 function statistics() {
   const value = current().text,
     words = value.match(/\S+/g)?.length || 0;
+  storePrefs();
   const modal = tool("Writing statistics");
   modal.append(
     element(
@@ -215,11 +245,17 @@ function statistics() {
         Math.ceil(words / 220) +
         " min read",
     ),
-    element("p", "Document goal"),
+    element(
+      "p",
+      "Today · approximately " +
+        (prefs.day === new Date().toDateString() ? prefs.written : 0) +
+        " words entered",
+    ),
+    element("p", "Daily word goal"),
     element("progress", null, {
-      value: words,
+      value: prefs.day === new Date().toDateString() ? prefs.written : 0,
       max: prefs.goal,
-      ariaLabel: "Document goal",
+      ariaLabel: "Daily word goal",
     }),
   );
   const goal = element("input", null, {
@@ -582,13 +618,12 @@ async function changeSpace(space) {
 }
 function queueDraft(d) {
   clearTimeout(d.backup);
-  d.backup = setTimeout(
-    () =>
-      checkpoint(d).catch(() =>
-        notify("Draft backup unavailable. Save this document to keep it."),
-      ),
-    350,
-  );
+  d.backup = setTimeout(() => {
+    storePrefs();
+    checkpoint(d).catch(() =>
+      notify("Draft backup unavailable. Save this document to keep it."),
+    );
+  }, 350);
 }
 async function removeDraft(d) {
   clearTimeout(d.backup);
@@ -684,6 +719,17 @@ async function save(as = false, d = current()) {
   if (d?.text != null && allTabs().includes(d)) queueDraft(d);
 }
 function edit(text, d = current()) {
+  const today = new Date().toDateString();
+  if (prefs.day !== today) {
+    prefs.day = today;
+    prefs.written = 0;
+  }
+  if (text.length < 500000 && d.text.length < 500000) {
+    const words = text.match(/\S+/g)?.length || 0;
+    const last = d.words ?? (d.text.match(/\S+/g)?.length || 0);
+    prefs.written += Math.max(0, words - last);
+    d.words = words;
+  }
   queueDraft(d);
   d.text = text;
   update();
@@ -705,6 +751,8 @@ function focusMode(target) {
     s.focusDoc = d;
     s.previousMode = d.mode;
     s.focus = true;
+    prefs.focusMode = target;
+    storePrefs();
     if (d.text != null) mode(target);
     else update();
   }
@@ -1177,8 +1225,14 @@ function actions(name) {
     ...newDocs,
     run("Open file", () => open(), FolderOpen, "Ctrl O"),
     run("Open folder", folder, FolderOpen, "Ctrl Shift E"),
+    run("Diagnostics", diagnostics, Code),
     run("Drawing gallery", () => popup("Drawing gallery"), Drawing),
     run("Task inbox", taskInbox, Check),
+    run(
+      "Manage text extensions",
+      () => manageExtensions(prefs, storePrefs),
+      Code,
+    ),
     run("Find a file", () => popup("Quick open"), Search, "Ctrl P"),
     run(
       "Search in folder",
@@ -1220,6 +1274,18 @@ function actions(name) {
   if (d?.text != null) {
     list.push(
       run("Find in file", () => popup("Find in file"), Search, "Ctrl F"),
+      run(
+        "Revise selection with AI",
+        () => selectionAction(assist, true),
+        Edit,
+      ),
+      ...(prefs.extensions || []).map((ext) =>
+        run(
+          "Extension · " + ext.name,
+          () => insert(ext.before, ext.after),
+          Code,
+        ),
+      ),
       run("Replace in file", () => find(true), Search, "Ctrl H"),
       run(
         s.side ? "Close second pane" : "Open second pane",
@@ -1239,6 +1305,11 @@ function actions(name) {
       ),
       run("Writing statistics", statistics, BookOpen),
       run("Go to line", goToLine, FileText, "Ctrl G"),
+      run(
+        "Resume focus layout",
+        () => focusMode(prefs.focusMode || "Edit"),
+        Eye,
+      ),
       run(
         d.pinned ? "Unpin tab" : "Pin tab",
         () => {
@@ -1334,6 +1405,19 @@ function actions(name) {
         );
     if (d.kind === "Markdown") {
       list.push(
+        run("Arrange paragraphs", blockEditor, LayoutGrid),
+        run(
+          "Insert image",
+          () => {
+            const input = element("input", null, {
+              type: "file",
+              accept: "image/*",
+            });
+            input.onchange = () => imageInput(input.files[0]);
+            input.click();
+          },
+          ImageFile,
+        ),
         run(
           "Check links",
           async () => {
@@ -1602,8 +1686,92 @@ async function tableEditor() {
   document.querySelector("main").append(modal);
   modal.showModal();
 }
+function selectionAction(action, needText = false) {
+  const d = current(),
+    el = activeEditor();
+  const start = el?.selectionStart ?? d.cursor ?? 0,
+    end = el?.selectionEnd ?? start;
+  const original = d.text;
+  if (needText && start === end) {
+    notify("Select the text to revise first.");
+    return;
+  }
+  action(original.slice(start, end), (value) => {
+    if (current() !== d || d.text !== original)
+      return notify("Document changed. Select text again.");
+    if (!el) mode("Edit");
+    edit(original.slice(0, start) + value + original.slice(end));
+    requestAnimationFrame(() =>
+      activeEditor()?.setSelectionRange(start, start + value.length),
+    );
+  });
+}
+function imageInput(file) {
+  if (!file || !file.type.startsWith("image/")) return;
+  if (file.size > 16 * 1024 * 1024)
+    return notify("Choose an image smaller than 16 MiB.");
+  selectionAction((_, apply) => attachImage(file, apply));
+}
+function blockEditor() {
+  const d = current(),
+    before = d.text;
+  arrangeBlocks(before, (next) => {
+    if (current() === d && d.text === before) edit(next);
+    else notify("Document changed. Review the order again.");
+  });
+}
+const [normal, setNormal] = createSignal(false);
+function vim(e) {
+  if (!prefs.vim || e.ctrlKey || e.altKey || e.metaKey) return false;
+  if (e.key === "Escape" && !normal()) {
+    setNormal(true);
+    e.preventDefault();
+    return true;
+  }
+  if (!normal() || e.key === "Escape" || e.key === "Tab") return false;
+  e.preventDefault();
+  const el = e.target,
+    text = el.value,
+    pos = el.selectionStart;
+  const begin = pos ? text.lastIndexOf("\n", pos - 1) + 1 : 0,
+    end = text.indexOf("\n", pos) < 0 ? text.length : text.indexOf("\n", pos);
+  let cursor = pos;
+  if (e.key === "i" || e.key === "a") {
+    setNormal(false);
+    if (e.key === "a") cursor = Math.min(end, pos + 1);
+  }
+  if (e.key === "h") cursor = Math.max(begin, pos - 1);
+  if (e.key === "l") cursor = Math.min(end, pos + 1);
+  if (e.key === "0") cursor = begin;
+  if (e.key === "$") cursor = end;
+  if (e.key === "G") cursor = text.length;
+  if (e.key === "j" && end < text.length) {
+    const next = text.indexOf("\n", end + 1);
+    cursor = Math.min(end + 1 + pos - begin, next < 0 ? text.length : next);
+  }
+  if (e.key === "k" && begin)
+    cursor = Math.min(
+      begin - 1,
+      (begin < 2 ? 0 : text.lastIndexOf("\n", begin - 2) + 1) + pos - begin,
+    );
+  if (e.key === "x" && pos < end) {
+    el.setRangeText(
+      "",
+      pos,
+      pos + String.fromCodePoint(text.codePointAt(pos)).length,
+      "start",
+    );
+    edit(el.value);
+  }
+  if (e.key === "/") find();
+  if (/[\uDC00-\uDFFF]/.test(el.value[cursor] || ""))
+    cursor += cursor > pos ? 1 : -1;
+  el.setSelectionRange(cursor, cursor);
+  showPosition(el);
+  return true;
+}
 function editorKeys(e) {
-  if (e.isComposing) return;
+  if (e.isComposing || vim(e)) return;
   const el = e.target,
     start = el.selectionStart;
   if (start !== el.selectionEnd || current().kind !== "Markdown") return;
@@ -2182,13 +2350,36 @@ function App() {
                     onSelect={(e) => showPosition(e.currentTarget)}
 
                     onClick={(e) => showPosition(e.currentTarget)}
+                    onDragOver={(e) => {
+                      if (
+                        doc()?.kind === "Markdown" &&
+                        e.dataTransfer.types.includes("Files")
+                      )
+                        e.preventDefault();
+                    }}
+                    onDrop={(e) => {
+                      if (
+                        doc()?.kind === "Markdown" &&
+                        e.dataTransfer.files.length
+                      ) {
+                        e.preventDefault();
+                        imageInput(e.dataTransfer.files[0]);
+                      }
+                    }}
                     onPaste={(e) => {
                       if (doc()?.kind !== "Markdown") return;
+                      if (e.clipboardData.files[0]?.type.startsWith("image/")) {
+                        e.preventDefault();
+                        imageInput(e.clipboardData.files[0]);
+                        return;
+                      }
                       const el = e.currentTarget,
-                        converted = pasteMarkdown(
-                          e.clipboardData.getData("text/plain"),
-                          el.value.slice(el.selectionStart, el.selectionEnd),
-                        );
+                        converted =
+                          pasteMarkdown(
+                            e.clipboardData.getData("text/plain"),
+                            el.value.slice(el.selectionStart, el.selectionEnd),
+                          ) ||
+                          htmlMarkdown(e.clipboardData.getData("text/html"));
                       if (converted) {
                         e.preventDefault();
                         el.setRangeText(
@@ -2389,6 +2580,16 @@ function App() {
           </button>
           <div class="grow" />
           <Show when={doc()?.text != null}>
+            <Show when={state().settings && prefs.vim}>
+              <button
+                onClick={() => {
+                  setNormal(!normal());
+                  activeEditor()?.focus();
+                }}
+              >
+                {normal() ? "Normal" : "Insert"}
+              </button>
+            </Show>
             <button title="Go to line (Ctrl G)" onClick={goToLine}>
               {position()}
             </button>
@@ -2496,6 +2697,24 @@ function App() {
                 </select>
               </label>
               <h3>Editor</h3>
+              <label>
+                <div>
+                  Vim navigation
+                  <small>
+                    Esc for normal mode, h j k l to move, i to type.
+                  </small>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={state().settings && !!prefs.vim}
+                  onChange={(e) => {
+                    prefs.vim = e.currentTarget.checked;
+                    setNormal(false);
+                    storePrefs();
+                    update();
+                  }}
+                />
+              </label>
               <label>
                 Spell checking
                 <input
