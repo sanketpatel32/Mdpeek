@@ -2927,6 +2927,7 @@ function App() {
                 </div>
                 <input
                   type="checkbox"
+                  aria-label="Spell checking"
                   checked={state().settings && prefs.spell}
                   onChange={(e) => {
                     prefs.spell = e.currentTarget.checked;

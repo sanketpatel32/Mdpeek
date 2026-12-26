@@ -157,7 +157,13 @@ mod platform {
     fn reusable(bytes: &[u8], hashes: &[String]) -> Option<std::ops::Range<usize>> {
         let mut start = 0;
         let mut longest = 0..0;
-        for (index, (block, expected)) in bytes.chunks_exact(BLOCK).zip(hashes).take(64).enumerate()
+        for (index, (block, expected)) in bytes
+            .as_chunks::<BLOCK>()
+            .0
+            .iter()
+            .zip(hashes)
+            .take(64)
+            .enumerate()
         {
             if STANDARD.encode(Sha256::digest(block)) != *expected {
                 start = index + 1;

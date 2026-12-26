@@ -61,7 +61,9 @@ try {
       const before = await shot();
       await writeFile(prefix + ".png", before);
       await page.getByRole("searchbox").fill("spell");
-      await page.getByText("Spell checking", { exact: true }).waitFor();
+      await page
+        .getByRole("checkbox", { name: "Spell checking", exact: true })
+        .waitFor();
       await page.getByRole("searchbox").fill("");
       const after = await shot();
       assert.ok(
