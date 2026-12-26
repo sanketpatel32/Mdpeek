@@ -2658,6 +2658,12 @@ function App() {
               <button onClick={() => openTerminalTools(s.activeTerm)}>
                 Terminal tools
               </button>
+              <button title="Keep this window and its live shells running. Launch MDpeek without a file to reconnect." onClick={async()=>{
+                if(await decision("Leave terminals running?", "The window will hide. Launch MDpeek without a file to resume your shells and scrollback. Quit ends them.", [["detach","Detach"]])==="detach") {
+                  remember();update(true);
+                  call("detach").catch(e=>notify(e.message));
+                }
+              }}>Detach</button>
               <For each={state().terms}>
                 {(id) => (
                   <button

@@ -35,6 +35,12 @@ enum Message {
 }
 
 pub fn run() -> Result<()> {
+    let dir = settings::config_dir();
+    if std::env::args_os().len() == 1 && crate::detach::resume(&dir) {
+        return Ok(());
+    }
+    let mut detached: Option<crate::detach::Detached> = None;
+    let mut check_wake = Instant::now();
     let event_loop = EventLoopBuilder::<Message>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let updates = event_loop.create_proxy();
@@ -42,6 +48,7 @@ pub fn run() -> Result<()> {
     let (jobs, queue) =
         std::sync::mpsc::sync_channel::<(Value, Option<PathBuf>, Option<PathBuf>)>(16);
     std::thread::spawn(move || {
+        crate::search_index::cleanup(&settings::config_dir().join("cache"));
         while let Ok((msg, root, path)) = queue.recv() {
             let mut worker = Desktop::default();
             worker.roots.extend(root);
@@ -160,6 +167,18 @@ pub fn run() -> Result<()> {
                     });
                     return;
                 }
+                if msg["op"] == "detach" {
+                    let response=match crate::detach::Detached::start(&dir){
+                        Ok(owner) if !app.shells.is_empty()=>{
+                            detached=Some(owner);
+                            window.set_visible(false);
+                            json!({"id":id,"data":true})
+                        }
+                        _=>json!({"id":id,"error":"Start a shell first and resume any detached window."})
+                    };
+                    let _=web.evaluate_script(&format!("window.reply({response})"));
+                    return;
+                }
                 if msg["op"] == "window" {
                     use tao::window::ResizeDirection::*;
                     match msg["action"].as_str().unwrap_or("") {
@@ -227,6 +246,15 @@ pub fn run() -> Result<()> {
                 let _ = web.evaluate_script(&format!("window.reply({response})"));
             }
             Event::MainEventsCleared if !app.shells.is_empty() && Instant::now() >= tick => {
+                if let Some(owner)=&detached && Instant::now()>=check_wake {
+                    check_wake=Instant::now()+Duration::from_millis(200);
+                    if owner.requested() {
+                        detached=None;
+                        window.set_visible(true);
+                        window.set_minimized(false);
+                        window.set_focus();
+                    }
+                }
                 for (id, shell) in &mut app.shells {
                     if let Ok(Some(frame)) = shell.frame() {
                         let _ = web.evaluate_script(&format!("window.frame({id},{frame})"));
@@ -639,6 +667,7 @@ impl Desktop {
             "files" => {
                 let dir = root.context("No folder")?;
                 let files = workspace::collect_files(&dir, 10000);
+                crate::search_index::candidates(&dir, &files, "");
                 self.files.extend(files.iter().cloned());
                 return Ok(json!(files));
             }

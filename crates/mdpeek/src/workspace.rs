@@ -253,10 +253,8 @@ pub fn search_files(root: &Path, query: &str, limit: usize) -> Vec<SearchMatch> 
         return Vec::new();
     };
     let mut matches = Vec::new();
-    for path in collect_files(root, 1_000) {
-        if !DocumentKind::from_path(&path).is_text_editable() {
-            continue;
-        }
+    let paths = collect_files(root, 10_000);
+    for path in crate::search_index::candidates(root, &paths, query) {
         if matches.len() >= limit {
             break;
         }

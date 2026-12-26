@@ -29,6 +29,7 @@ const manifest = {
     'windows-x86_64': {
       signature,
       blocks,
+      deltaBase: readFileSync(join(dirname(outputPath), installerName + '.delta')).subarray(4, 36).toString('base64'),
       url: `https://github.com/sanketpatel32/Mdpeek/releases/download/v${version}/${installerName}`,
     },
   },

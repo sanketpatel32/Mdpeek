@@ -75,7 +75,30 @@ jobs:
         run: cargo clippy --locked -p mdpeek -- -D warnings
 
       - name: Test
+        if: runner.os != 'Linux'
         run: cargo test --locked -p mdpeek
+
+      - uses: taiki-e/install-action@cargo-llvm-cov
+        if: runner.os == 'Linux'
+      - name: Measure native application coverage and test live local inference
+        if: runner.os == 'Linux'
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: |
+          rustup component add llvm-tools-preview
+          cargo llvm-cov --locked -p mdpeek --json --summary-only --output-path coverage.json
+          node scripts/quality/coverage.mjs native coverage.json
+          docker run -d --name inference -p 127.0.0.1:11434:11434 ollama/ollama
+          curl --retry 8 --retry-connrefused --fail http://127.0.0.1:11434/
+          docker exec inference ollama pull smollm2:135m
+          cargo llvm-cov --locked -p mdpeek --no-report -- assistant::tests::live_chat --ignored --exact
+          docker rm -f inference
+      - uses: actions/upload-artifact@v7
+        if: always() && runner.os == 'Linux'
+        with:
+          name: native-coverage
+          path: coverage.json
+          retention-days: 30
 
       - name: Check repeated PowerShell startup
         if: runner.os == 'Windows'

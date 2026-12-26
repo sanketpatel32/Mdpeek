@@ -64,6 +64,18 @@ pub fn complete(m: &Value) -> Result<String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    #[ignore = "requires a running local inference server"]
+    fn live_chat() {
+        let result = super::complete(&serde_json::json!({
+            "endpoint":"http://127.0.0.1:11434/v1/chat/completions",
+            "model":"smollm2:135m","text":"hello world","key":"local-test",
+            "prompt":"Capitalize the selection. Return just two words."
+        }))
+        .unwrap();
+        assert!(!result.trim().is_empty());
+    }
+
+    #[test]
     fn endpoint_policy() {
         for value in [
             "http://localhost:1234/v1/chat/completions",
