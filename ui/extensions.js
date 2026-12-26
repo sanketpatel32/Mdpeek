@@ -1,7 +1,5 @@
-import variant from "@jitl/quickjs-wasmfile-release-sync";
-import binary from "@jitl/quickjs-wasmfile-release-sync/wasm?inline";
+import variant from "@jitl/quickjs-singlefile-browser-release-sync";
 import {
-  newVariant,
   newQuickJSWASMModuleFromVariant,
   shouldInterruptAfterDeadline,
 } from "quickjs-emscripten-core";
@@ -123,13 +121,7 @@ export async function runExtension(
     const data = JSON.stringify(input);
     if (data.length > 1000000)
       throw Error("Extension input exceeds 1 million characters.");
-    runtime ??= newQuickJSWASMModuleFromVariant(
-      newVariant(variant, {
-        wasmBinary: () =>
-          Uint8Array.from(atob(binary.split(",")[1]), (c) => c.charCodeAt(0))
-            .buffer,
-      }),
-    );
+    runtime ??= newQuickJSWASMModuleFromVariant(variant);
     const engine = await runtime;
     // No host functions, loader or shared globals are installed in the guest VM.
     const value = engine.evalCode(

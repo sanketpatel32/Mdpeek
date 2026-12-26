@@ -14,7 +14,7 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.5",
     "@farscrl/hunspell-wasm": "^1.0.1",
-    "@jitl/quickjs-wasmfile-release-sync": "^0.32.0",
+    "@jitl/quickjs-singlefile-browser-release-sync": "^0.32.0",
     "@lezer/common": "^1.5.7",
     "@lezer/markdown": "^1.8.3",
     "@phosphor-icons/core": "^2.1.1",
