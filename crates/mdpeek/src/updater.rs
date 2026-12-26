@@ -301,7 +301,7 @@ mod platform {
         let filename = release_filename(&version, &release.url)?;
         let public_key = PublicKey::from_base64(RELEASE_KEY)?;
         let signature =
-            Signature::decode(&String::from_utf8(STANDARD.decode(release.signature)?)?)?;
+            Signature::decode(&String::from_utf8(STANDARD.decode(&release.signature)?)?)?;
         ensure!(
             matches_signed_release(signature.trusted_comment(), &version, &filename),
             "installer signature has the wrong release version"
