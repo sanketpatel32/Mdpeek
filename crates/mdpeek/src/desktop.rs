@@ -30,6 +30,7 @@ const HTML: &[u8] = include_bytes!("../../../ui/dist/index.html");
 
 enum Message {
     Request(String),
+    Background(Value, HashSet<PathBuf>),
     Update(u64, Result<Option<crate::updater::PreparedUpdate>>),
 }
 
@@ -37,6 +38,23 @@ pub fn run() -> Result<()> {
     let event_loop = EventLoopBuilder::<Message>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let updates = event_loop.create_proxy();
+    let replies = event_loop.create_proxy();
+    let (jobs, queue) =
+        std::sync::mpsc::sync_channel::<(Value, Option<PathBuf>, Option<PathBuf>)>(16);
+    std::thread::spawn(move || {
+        while let Ok((msg, root, path)) = queue.recv() {
+            let mut worker = Desktop::default();
+            worker.roots.extend(root);
+            worker.files.extend(path);
+            let response = worker.response(&msg);
+            if replies
+                .send_event(Message::Background(response, worker.files))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
     let icon = image::load_from_memory(include_bytes!("../../../app-icon.png"))
         .ok()
         .and_then(|img| {
@@ -110,6 +128,10 @@ pub fn run() -> Result<()> {
                 };
                 let _ = web.evaluate_script(&format!("window.reply({response})"));
             }
+            Event::UserEvent(Message::Background(response, files)) => {
+                app.files.extend(files);
+                let _ = web.evaluate_script(&format!("window.reply({response})"));
+            }
             Event::UserEvent(Message::Request(raw)) => {
                 let Ok(msg) = serde_json::from_str::<Value>(&raw) else {
                     return;
@@ -124,6 +146,17 @@ pub fn run() -> Result<()> {
                     app.checking = true;
                     std::thread::spawn(move || {
                         let _ = tx.send_event(Message::Update(id, crate::updater::prepare()));
+                    });
+                    return;
+                }
+                if msg["op"] == "assist" {
+                    let tx = updates.clone();
+                    std::thread::spawn(move || {
+                        let response = match crate::assistant::complete(&msg) {
+                            Ok(text) => json!({"id":id,"data":text}),
+                            Err(err) => json!({"id":id,"error":err.to_string()}),
+                        };
+                        let _ = tx.send_event(Message::Background(response, HashSet::new()));
                     });
                     return;
                 }
@@ -162,9 +195,33 @@ pub fn run() -> Result<()> {
                     window.set_title(title);
                     app.dirty = msg["dirty"] == true;
                 }
-                let response = match app.request(&msg) {
-                    Ok(data) => json!({"id":id,"data":data}),
-                    Err(err) => json!({"id":id,"error":format!("{err:#}")}),
+                let response = if matches!(
+                    msg["op"].as_str(),
+                    Some(
+                        "files"
+                            | "search"
+                            | "inbox"
+                            | "backlinks"
+                            | "gitDiff"
+                            | "peek"
+                            | "pdfText"
+                            | "pdfThumb"
+                    )
+                ) {
+                    let root = msg["root"]
+                        .as_str()
+                        .map(PathBuf::from)
+                        .filter(|dir| app.roots.contains(dir));
+                    let path = msg["path"]
+                        .as_str()
+                        .map(PathBuf::from)
+                        .filter(|file| app.files.contains(file));
+                    if jobs.try_send((msg, root, path)).is_ok() {
+                        return;
+                    }
+                    json!({"id":id,"error":"Workspace busy. Please retry."})
+                } else {
+                    app.response(&msg)
                 };
                 let _ = web.evaluate_script(&format!("window.reply({response})"));
             }
@@ -300,6 +357,13 @@ impl Desktop {
         Ok(result)
     }
 
+    fn response(&mut self, m: &Value) -> Value {
+        match self.request(m) {
+            Ok(data) => json!({"id":m["id"],"data":data}),
+            Err(err) => json!({"id":m["id"],"error":format!("{err:#}")}),
+        }
+    }
+
     fn request(&mut self, m: &Value) -> Result<Value> {
         let op = m["op"].as_str().context("Missing command")?;
         let path = PathBuf::from(m["path"].as_str().unwrap_or_default());
@@ -351,26 +415,81 @@ impl Desktop {
             }
 
             "daily" => {
-                use std::io::Write;
-                let root = root.context("Open a folder first")?;
-                let dir = root.join("daily");
-                std::fs::create_dir_all(&dir)?;
-                ensure!(
-                    dir.canonicalize()?.starts_with(root.canonicalize()?),
-                    "Daily notes folder outside workspace"
-                );
-                let date = chrono::Local::now().format("%Y-%m-%d");
-                let file = dir.join(format!("{date}.md"));
-                if !file.exists() {
-                    let mut output = std::fs::File::create_new(&file)?;
-                    writeln!(output, "# {date}\n\n## Notes\n\n## Tasks\n\n- [ ] ")?;
-                }
-                ensure!(
-                    file.canonicalize()?.starts_with(dir.canonicalize()?),
-                    "Note outside daily folder"
-                );
+                let file = crate::workspace_tools::daily(
+                    &root.context("Open a folder first")?,
+                    m["date"].as_str(),
+                    m["carry"] == true,
+                )?;
                 self.files.insert(file.clone());
                 return self.read(file, 0);
+            }
+            "createChild" => {
+                let folder = m["directory"] == true;
+                let file = crate::workspace_tools::create(
+                    &root.context("Open a folder first")?,
+                    text,
+                    folder,
+                )?;
+                if !folder {
+                    self.files.insert(file.clone());
+                    return self.read(file, 0);
+                }
+            }
+            "inbox" => {
+                let items = crate::workspace_tools::inbox(
+                    &root.context("Open a folder first")?,
+                    &m["buffers"],
+                );
+                self.files.extend(
+                    items
+                        .iter()
+                        .filter_map(|item| item["path"].as_str().map(PathBuf::from)),
+                );
+                return Ok(Value::Array(items));
+            }
+            "gitDiff" => {
+                ensure!(self.files.contains(&path), "Open the document first");
+                return Ok(json!(crate::workspace_tools::git_diff(
+                    &root.context("Open a folder first")?,
+                    &path
+                )?));
+            }
+            "pdfText" | "pdfThumb" => {
+                ensure!(
+                    self.files.contains(&path)
+                        && DocumentKind::from_path(&path) == DocumentKind::Pdf,
+                    "Choose a PDF first"
+                );
+                if op == "pdfThumb" {
+                    let doc = PdfDocument::open(&path)?;
+                    ensure!(index < doc.page_count(), "Invalid page");
+                    return Ok(json!(png(doc.render_page(index, 180)?)?));
+                }
+                let file = lopdf::Document::load(&path)?;
+                let mut pages = Vec::new();
+                let mut bytes = 0;
+                for page in file.get_pages().into_keys() {
+                    let content = file.extract_text(&[page]).unwrap_or_default();
+                    bytes += content.len();
+                    ensure!(bytes <= 16 * 1024 * 1024, "PDF text exceeds 16 MiB");
+                    pages.push(content);
+                }
+                return Ok(json!(pages));
+            }
+            "peek" => {
+                ensure!(
+                    self.files.contains(&path) && DocumentKind::from_path(&path).is_text_editable(),
+                    "Choose a text file"
+                );
+                let (text, _) = text_file::read_text(&path)?;
+                return Ok(json!(text.chars().take(8000).collect::<String>()));
+            }
+            "fillTemplate" => {
+                return Ok(json!(crate::templates::fill_placeholders(
+                    text,
+                    m["name"].as_str().unwrap_or_default(),
+                    chrono::Local::now()
+                )));
             }
             "drawing" => {
                 if let Some(mut dest) = rfd::FileDialog::new()
@@ -484,7 +603,7 @@ impl Desktop {
                         .chain(&session.pinned_paths)
                         .cloned(),
                 );
-                let templates=crate::templates::list_templates().into_iter().map(|t|json!({"name":t.name,"text":crate::templates::fill_placeholders(&t.source,&t.name,chrono::Local::now())})).collect::<Vec<_>>();
+                let templates=crate::templates::list_templates().into_iter().map(|t|json!({"name":t.name,"source":t.source,"custom":t.path.is_some(),"text":crate::templates::fill_placeholders(&t.source,&t.name,chrono::Local::now())})).collect::<Vec<_>>();
                 return Ok(
                     json!({"session":session,"settings":settings::load_settings(),"templates":templates,"updates":crate::updater::supported()}),
                 );

@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+ureq = "3"
 base64 = "0.23"
 rfd = "0.18"
 tao = "0.38"
@@ -44,7 +45,6 @@ libc = "0.2"
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dependencies]
 minisign-verify = "0.3"
 semver = "1"
-ureq = "3"
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry"] }
 
 [build-dependencies]

@@ -1,3 +1,4 @@
+import { calendar, inbox, previewFile, library, gitDiff } from "./workspace.js";
 import {
   shortcut,
   bindShortcut,
@@ -1036,11 +1037,19 @@ function actions(name) {
   const newDocs = [
     run("New Markdown", () => add(fresh()), FilePlus, "Ctrl N"),
     run("New Excalidraw", newDrawing, Drawing),
-    run("Daily note", daily, BookOpen, "Ctrl Shift D"),
+    run("Daily note", () => daily(), BookOpen, "Ctrl Shift D"),
+    run("Daily calendar", () => calendar(daily), BookOpen),
+    run(
+      "Browse templates",
+      () => library(s.templates, prefs, storePrefs, (text) => add(fresh(text))),
+      LayoutGrid,
+    ),
 
     run("New text file", () => add(fresh("", "Untitled.txt")), FileText),
     run("New JSON file", () => add(fresh("{}", "Untitled.json")), Json),
-    ...s.templates.map((t) => run(t.name, () => add(fresh(t.text)))),
+    ...s.templates.map((t) =>
+      run(t.name, () => add(fresh(t.text)), FileText, "Template"),
+    ),
   ];
   if (name === "Reset preference")
     return Object.entries({
@@ -1063,6 +1072,12 @@ function actions(name) {
         Settings,
       ),
     );
+  if (name === "Drawing gallery")
+    return [...new Set([...s.recent_paths, ...s.files])]
+      .filter((path) => path.toLowerCase().endsWith(".excalidraw"))
+      .map((path) =>
+        run(fileName(path), () => open(path), Drawing, relativePath(path)),
+      );
   if (name === "New") return newDocs;
   if (name === "Spaces")
     return [
@@ -1162,6 +1177,8 @@ function actions(name) {
     ...newDocs,
     run("Open file", () => open(), FolderOpen, "Ctrl O"),
     run("Open folder", folder, FolderOpen, "Ctrl Shift E"),
+    run("Drawing gallery", () => popup("Drawing gallery"), Drawing),
+    run("Task inbox", taskInbox, Check),
     run("Find a file", () => popup("Quick open"), Search, "Ctrl P"),
     run(
       "Search in folder",
@@ -1180,6 +1197,14 @@ function actions(name) {
       "Ctrl Alt T",
     ),
   ];
+  if (root)
+    list.push(
+      run("Create file in folder", () => createChild(false), FilePlus),
+      run("Create subfolder", () => createChild(true), Folder),
+      run("Refresh file list", refreshFiles, FolderOpen),
+    );
+  if (d?.path && root && d.text != null)
+    list.push(run("Git changes on disk", () => gitDiff(root, d.path), Code));
   if (d?.path && root)
     list.push(
       run(
@@ -1214,6 +1239,14 @@ function actions(name) {
       ),
       run("Writing statistics", statistics, BookOpen),
       run("Go to line", goToLine, FileText, "Ctrl G"),
+      run(
+        d.pinned ? "Unpin tab" : "Pin tab",
+        () => {
+          d.pinned = !d.pinned;
+          moveTab(d, d.pinned ? 0 : s.tabs.length - 1);
+        },
+        Pin,
+      ),
     );
     list.push(
       run("Save as template", async () => {
@@ -1237,7 +1270,7 @@ function actions(name) {
         );
         if (!name) return;
         await call("snippet", { name, text: d.text });
-        s.templates.push({ name, text: d.text });
+        s.templates.push({ name, text: d.text, source: d.text, custom: true });
         notify("Template saved");
       }),
     );
@@ -1386,9 +1419,53 @@ function actions(name) {
   return list;
 }
 
-async function daily() {
+async function refreshFiles() {
+  const root = s.space.root_dir;
+  if (!root) return;
+  const files = await call("files", { root });
+  if (s.space.root_dir === root) {
+    s.files = files;
+    update(true);
+  }
+}
+async function createChild(directory) {
+  const root = s.space.root_dir;
+  if (!root) return;
+  const text = await ask(
+    directory ? "Create subfolder" : "Create file",
+    root,
+    "Create",
+    {
+      label: directory ? "Folder name" : "File name",
+      value: directory ? "" : "Untitled.md",
+      validate: (name) =>
+        /[\\/:]/.test(name) || name.startsWith(".")
+          ? "Choose a name within this folder."
+          : "",
+    },
+  );
+  if (!text) return;
+  const result = await call("createChild", { root, text, directory });
+  if (result) add(result);
+  await refreshFiles();
+}
+async function taskInbox() {
   if (!s.space.root_dir) await folder();
-  if (s.space.root_dir) add(await call("daily", { root: s.space.root_dir }));
+  if (!s.space.root_dir) return;
+  const buffers = allTabs()
+    .filter((d) => d.path && d.kind === "Markdown" && dirty(d))
+    .map(({ path, text }) => ({ path, text }));
+  inbox(s.space.root_dir, buffers, async (row) => {
+    await open(row.path);
+    if (current()?.path === row.path) jump(row.line - 1);
+  });
+}
+async function daily(date, carry = false) {
+  if (!s.space.root_dir) await folder();
+  if (s.space.root_dir) {
+    add(await call("daily", { root: s.space.root_dir, date, carry }));
+    await refreshFiles();
+  }
 }
 function byteOffset(text, n) {
   return new TextEncoder().encode(text.slice(0, n)).length;
@@ -1689,8 +1766,9 @@ function App() {
     <button
       class="file-row"
       aria-current={doc()?.path === path ? "page" : undefined}
-      title={path}
-      onClick={() => {
+      title={path + " · Alt+click to preview"}
+      onClick={(e) => {
+        if (e.altKey) return previewFile(path, open);
         if (narrow() && s.space.sidebar_visible) panel();
         open(path);
       }}
@@ -1795,6 +1873,10 @@ function App() {
                         : ""
                     }
                     onClick={() => activate(i())}
+                    onDoubleClick={() => {
+                      d.pinned = !d.pinned;
+                      moveTab(d, d.pinned ? 0 : s.tabs.length - 1);
+                    }}
                     onKeyDown={(e) => {
                       if (
                         ["ArrowRight", "ArrowLeft", "Home", "End"].includes(
@@ -1824,7 +1906,8 @@ function App() {
                       }
                     }}
                   >
-                    {state().tabs?.includes(d) && fileIcon(d.name)}
+                    {state().tabs?.includes(d) &&
+                      (d.pinned ? icon(Pin) : fileIcon(d.name))}
                     {state().tabs?.includes(d) && dirty(d) && <i />}
                     <span>{state().tabs?.includes(d) && tabName(d)}</span>
                   </button>
@@ -1938,6 +2021,10 @@ function App() {
                 <h4 title={state().space.root_dir}>
                   {fileName(state().space.root_dir)}
                 </h4>
+                <div class="tool-actions">
+                  <button onClick={() => createChild(false)}>New file</button>
+                  <button onClick={() => createChild(true)}>New folder</button>
+                </div>
                 <details open>
                   <summary>Files</summary>
                   <Tree paths={state().files} depth={0} />
@@ -2491,7 +2578,7 @@ function App() {
                   Commands: "Search commands",
                   Shortcuts: "Search shortcuts",
                   New: "Choose a document type",
-                  "Quick open": "Find a file",
+                  "Quick open": "Find a file · Alt+Enter to preview",
                 }[menu()] || menu()
               }
               aria-label={menu() || "Filter"}
@@ -2516,6 +2603,12 @@ function App() {
                 if (e.isComposing) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
+                  if (menu() === "Quick open" && e.altKey && options()[0]) {
+                    const path = options()[0].hint;
+                    dismiss();
+                    previewFile(path, open);
+                    return;
+                  }
                   choose(options()[0]);
                 }
                 if (e.key === "ArrowDown") {
@@ -2552,6 +2645,8 @@ function App() {
                       "Enter at least two characters to search this folder."
                     ) : menu() === "Find in file" && !query() ? (
                       "Type to find text in this file."
+                    ) : menu() === "Drawing gallery" && !query() ? (
+                      "Open a drawing or folder to see drawings here."
                     ) : menu() === "Quick open" && !query() ? (
                       "Open a file or folder to see it here."
                     ) : (
@@ -2568,7 +2663,12 @@ function App() {
                       : ""
                   }
                   title={o.hint ? o.label + " · " + o.hint : o.label}
-                  onClick={() => choose(o)}
+                  onClick={(e) => {
+                    if (e.altKey && menu() === "Quick open") {
+                      dismiss();
+                      previewFile(o.hint, open);
+                    } else choose(o);
+                  }}
                 >
                   {icon(o.glyph)}
                   <span>{o.label}</span>

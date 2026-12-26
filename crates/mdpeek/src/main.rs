@@ -1,6 +1,7 @@
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
 mod annotation;
+mod assistant;
 mod app;
 mod completion;
 mod desktop;
@@ -29,6 +30,7 @@ mod text_file;
 mod text_transform;
 mod updater;
 mod workspace;
+mod workspace_tools;
 
 use app::{
     CheckLinks, CloseTab, CommandPalette, DailyNote, DuplicateLines, EditTable, ExportHtml,

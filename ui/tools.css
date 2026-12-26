@@ -151,3 +151,28 @@ output button {
   border: 1px solid var(--line);
   padding: 7px;
 }
+.tool pre {
+  max-height: 42dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: left;
+  background: var(--soft);
+  padding: 12px;
+  line-height: 1.5;
+  user-select: text;
+}
+.tool .addition {
+  background: #17954424;
+}
+.tool .deletion {
+  background: #da383822;
+}
+.tool > button {
+  margin-top: 10px;
+  display: inline-flex;
+  margin-right: 7px;
+}
+.tool .tool-actions small {
+  padding-inline-end: 12px;
+}
