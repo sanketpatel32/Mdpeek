@@ -218,13 +218,15 @@ fn visit_links(
                 && let Some(raw) = source.get(position.start.offset..position.end.offset)
             {
                 for (offset, target) in wiki_targets(raw) {
-                    let escapes = raw[..offset]
+                    // The parser can put an escape in the preceding text node.
+                    let start = position.start.offset + offset;
+                    let escapes = source[..start]
                         .bytes()
                         .rev()
                         .take_while(|&ch| ch == b'\\')
                         .count();
                     if escapes.is_multiple_of(2) {
-                        visit(target, position.start.offset + offset, LinkKind::Wiki);
+                        visit(target, start, LinkKind::Wiki);
                     }
                 }
             }
