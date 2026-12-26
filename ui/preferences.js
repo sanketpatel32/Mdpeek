@@ -105,12 +105,44 @@ function readPreferences(text) {
     "auto_update",
     "spell",
     "dark_mode",
+    "vim",
+    "live",
+    "hideFind",
+    "hideFormat",
+    "hideTerminal",
   ]) {
     if (typeof config[key] === "boolean") result[key] = config[key];
   }
   if (["standard", "wide", "full"].includes(config.page_width))
     result.page_width = config.page_width;
   if (/^#[0-9a-f]{6}$/i.test(config.accent)) result.accent = config.accent;
+  if (
+    ["", "en-US", "en-GB", "hi", "fr", "es", "de", "pt"].includes(
+      config.language,
+    )
+  )
+    result.language = config.language;
+  if (
+    Number.isInteger(config.goal) &&
+    config.goal > 0 &&
+    config.goal <= 10000000
+  )
+    result.goal = config.goal;
+  for (const key of ["lightTheme", "darkTheme"]) {
+    const theme = config[key],
+      fields = ["bg", "soft", "ink", "accent"];
+    if (
+      theme &&
+      fields.every(
+        (field) =>
+          typeof theme[field] === "string" &&
+          /^#[0-9a-f]{6}$/i.test(theme[field]),
+      )
+    )
+      result[key] = Object.fromEntries(
+        fields.map((field) => [field, theme[field]]),
+      );
+  }
   if (!Object.keys(result).length)
     throw Error("No supported preferences found.");
   return result;

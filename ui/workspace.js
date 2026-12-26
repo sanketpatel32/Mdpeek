@@ -101,14 +101,22 @@ export async function inbox(root, buffers, jump) {
         (matches.length === 1 ? " open task" : " open tasks") +
         " · Up to 1,000 files";
       for (const t of matches) {
-        const row = button(t.text, () => {
+        const title =
+          t.text.replace(/!high\b|@due\(\d{4}-\d{2}-\d{2}\)/gi, "").trim() ||
+          "Untitled task";
+        const row = button(title, () => {
           modal.close();
           jump(t);
         });
+        row.className = "inbox-item";
         row.title = t.path + " · " + t.line;
-        row.prepend(
-          element("small", t.path.split(/[\\/]/).pop() + " · " + t.line + "  "),
-        );
+        row.dataset.urgent = String(t.high || t.due < today);
+        const meta = [
+          t.high ? "High priority" : "",
+          t.due ? "Due " + t.due : "",
+          t.path.split(/[\\/]/).pop() + " · Line " + t.line,
+        ];
+        row.append(element("small", meta.filter(Boolean).join(" · ")));
         list.append(row);
       }
     }
@@ -143,6 +151,7 @@ export function library(templates, prefs, store, create) {
       placeholder: "Document title",
       ariaLabel: "Document title",
     });
+  const variables = element("div");
   const favorites = new Set(prefs.favorites || []);
   let selected;
   const favorite = button("Favorite", () => {
@@ -159,15 +168,39 @@ export function library(templates, prefs, store, create) {
       text: item.source || item.text,
     });
     modal.close();
-    create(text);
+    const values = new Map(
+      Array.from(variables.querySelectorAll("input"), (field) => [
+        field.name,
+        field.value,
+      ]),
+    );
+    create(
+      text.replace(
+        /\{\{([^{}]+)\}\}/g,
+        (token, key) => values.get(key) || token,
+      ),
+    );
   });
   function select(item) {
     selected = item;
     title.hidden = use.hidden = favorite.hidden = !item;
     preview.textContent =
       item?.source || item?.text || "No templates in this category.";
+    variables.replaceChildren();
     if (!item) return;
     title.value = item.name;
+    const names = new Set(
+      Array.from(
+        preview.textContent.matchAll(/\{\{([^{}]+)\}\}/g),
+        (m) => m[1],
+      ),
+    );
+    for (const name of names) {
+      if (/^(?:title|weekday|date(?::.+)?|time(?::.+)?)$/.test(name)) continue;
+      const label = element("label", name, { className: "tool-actions" });
+      label.append(element("input", null, { name, placeholder: name }));
+      variables.append(label);
+    }
     favorite.textContent = favorites.has(item.name) ? "Unfavorite" : "Favorite";
     for (const b of bar.children)
       b.setAttribute("aria-pressed", String(b.textContent === item.name));
@@ -184,7 +217,7 @@ export function library(templates, prefs, store, create) {
   }
   category.onchange = draw;
   draw();
-  modal.append(category, bar, preview, title, favorite, use);
+  modal.append(category, bar, preview, title, variables, favorite, use);
   modal.showModal();
 }
 export async function gitDiff(root, path) {
@@ -207,4 +240,66 @@ export async function gitDiff(root, path) {
   } catch (e) {
     pre.textContent = e.message;
   }
+}
+
+export function gallery(recent, files, open, create) {
+  const modal = tool("Drawing gallery");
+  const paths = [...new Set([...recent, ...files])].filter((path) =>
+    path.toLowerCase().endsWith(".excalidraw"),
+  );
+  const filter = element("input", null, {
+    type: "search",
+    placeholder: "Filter drawings",
+    ariaLabel: "Filter drawings",
+  });
+  const list = element("div", null, { className: "pdf-pages drawings" });
+  let revision = 0;
+  const add = button("New drawing", () => {
+    modal.close();
+    create();
+  });
+  async function draw() {
+    const id = ++revision;
+    const matches = paths.filter((path) =>
+      path.toLowerCase().includes(filter.value.toLowerCase()),
+    );
+    list.replaceChildren();
+    if (!matches.length) {
+      list.append(
+        element(
+          "p",
+          paths.length
+            ? "No matching drawings."
+            : "Open a drawing or folder to see previews.",
+        ),
+      );
+      return;
+    }
+    for (const path of matches.slice(0, 24)) {
+      if (!modal.open || id !== revision) return;
+      const card = element("div"),
+        img = element("img", null, { alt: "" }),
+        name = path.split(/[\\/]/).pop();
+      const b = button(name, () => {
+        modal.close();
+        open(path);
+      });
+      b.title = path;
+      b.prepend(img);
+      card.append(b);
+      if (recent.includes(path)) card.append(element("small", "Recent"));
+      list.append(card);
+      try {
+        img.src = await call("drawingThumb", { path });
+      } catch {
+        img.alt = "Preview unavailable";
+      }
+    }
+    if (matches.length > 24)
+      list.append(element("p", "Showing 24 drawings. Filter to see others."));
+  }
+  filter.oninput = draw;
+  modal.append(filter, list, add);
+  modal.showModal();
+  draw();
 }

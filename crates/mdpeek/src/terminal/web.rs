@@ -25,7 +25,14 @@ impl WebTerminal {
         let size = dimensions(args);
         let (engine, input) = Engine::new(size, cwd.clone())?;
         let (tx, output) = async_channel::bounded(16);
-        let session = ShellSession::start(tx, engine.events.clone(), input, cwd, size)?;
+        let session = ShellSession::start_with_profile(
+            tx,
+            engine.events.clone(),
+            input,
+            cwd,
+            size,
+            args["clean"] == true,
+        )?;
         Ok(Self {
             engine,
             session,

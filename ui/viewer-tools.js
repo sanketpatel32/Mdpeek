@@ -191,6 +191,21 @@ export function terminalTools(frame, paste, output) {
     command.value = "";
     draw();
   });
+  const shell = element("select", null, {
+    ariaLabel: "Shell for new terminals",
+  });
+  shell.append(
+    element("option", window.mdpeekWindows ? "PowerShell" : "System shell", {
+      value: "default",
+    }),
+    element(
+      "option",
+      window.mdpeekWindows ? "PowerShell without profile" : "/bin/sh",
+      { value: "clean" },
+    ),
+  );
+  shell.value = load("shell-profile", "default");
+  shell.onchange = () => store("shell-profile", shell.value);
   const profile = element("select", null, {
     ariaLabel: "Terminal color profile",
   });
@@ -205,6 +220,8 @@ export function terminalTools(frame, paste, output) {
   modal.append(
     query,
     results,
+    element("p", "Shell for new terminals"),
+    shell,
     element("p", "Color profile"),
     profile,
     element(

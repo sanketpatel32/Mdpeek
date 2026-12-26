@@ -61,9 +61,9 @@ export async function connections(root, doc, visit) {
       }
       status.textContent =
         backlinks.length +
-        " backlinks · " +
+        (backlinks.length===1?" backlink · ":" backlinks · ") +
         mentions.length +
-        " possible mentions";
+        (mentions.length===1?" possible mention":" possible mentions");
       graph.append(element("strong", doc.name));
       const branches = element("div");
       for (const [path, refs] of pages) {

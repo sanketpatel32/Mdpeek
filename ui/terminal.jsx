@@ -1,3 +1,4 @@
+import { load } from "./store.js";
 import { terminalTools, applyProfile } from "./viewer-tools.js";
 const toolsById = new Map();
 export function openTerminalTools(id) {
@@ -61,6 +62,7 @@ export function Terminal(props) {
     if (!started) {
       started = true;
       send("open", {
+        clean: load("shell-profile", "default") === "clean",
         cols,
         rows,
         cwd: props.cwd,

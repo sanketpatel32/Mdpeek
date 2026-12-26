@@ -24,7 +24,7 @@ export const forget = (id) =>
 export function checkpoint(doc) {
   if (doc.text === doc.saved)
     return doc.draftId ? forget(doc.draftId) : Promise.resolve();
-  doc.draftId ??= crypto.randomUUID();
+  doc.draftId ??= crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
   const record = {
     id: doc.draftId,
     name: doc.name,

@@ -206,6 +206,7 @@ pub fn run() -> Result<()> {
                             | "peek"
                             | "pdfText"
                             | "pdfThumb"
+                            | "drawingThumb"
                     )
                 ) {
                     let root = msg["root"]
@@ -295,29 +296,7 @@ impl Desktop {
                 result["image"] = json!(png(pdf.render_page(index, 1600)?)?);
             }
             DocumentKind::Excalidraw => {
-                use excalidraw_render::{
-                    OutputFormat, RenderRequest, Renderer, SceneDocument, Sizing,
-                };
-                let source = crate::drawing::read(&path)?;
-                if serde_json::from_slice::<Value>(&source)?["elements"]
-                    .as_array()
-                    .is_some_and(|items| items.iter().all(|e| e["isDeleted"] == true))
-                {
-                    result["image"] = json!(
-                        "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1200' height='800'%3E%3C/svg%3E"
-                    );
-                    return Ok(result);
-                }
-                let scene = SceneDocument::parse(&source)?;
-                let request = RenderRequest::builder(OutputFormat::Png)
-                    .sizing(Sizing::MaxDimension(1800.))
-                    .padding(32.)
-                    .build()?;
-                let output = Renderer::new().render(&scene, &request)?;
-                result["image"] = json!(format!(
-                    "data:image/png;base64,{}",
-                    STANDARD.encode(output.artifact().bytes())
-                ));
+                result["image"] = drawing_image(&path, false)?;
             }
             DocumentKind::Image => {
                 result["image"] = json!(image_uri(&path)?);
@@ -456,6 +435,14 @@ impl Desktop {
                     &root.context("Open a folder first")?,
                     &path
                 )?));
+            }
+            "drawingThumb" => {
+                ensure!(
+                    self.files.contains(&path)
+                        && DocumentKind::from_path(&path) == DocumentKind::Excalidraw,
+                    "Select a drawing"
+                );
+                return drawing_image(&path, true);
             }
             "pdfText" | "pdfThumb" => {
                 ensure!(
@@ -697,6 +684,32 @@ impl Desktop {
                     json!({"disk":disk,"modified":modified.format("%Y-%m-%d %H:%M:%S").to_string()}),
                 );
             }
+            "copyText" => {
+                ensure!(
+                    text.len() <= text_file::MAX_TEXT_BYTES as usize,
+                    "File too large"
+                );
+                let bytes = text_file::convert(
+                    text,
+                    m["encoding"].as_str().unwrap_or_default(),
+                    m["ending"].as_str().unwrap_or_default(),
+                )?;
+                if let Some(dest) = rfd::FileDialog::new()
+                    .set_file_name(m["name"].as_str().unwrap_or("Copy.txt"))
+                    .save_file()
+                {
+                    ensure!(
+                        DocumentKind::from_path(&dest).is_text_editable(),
+                        "Choose a text file"
+                    );
+                    ensure!(
+                        !same_file::is_same_file(&path, &dest).unwrap_or(false),
+                        "Choose another name for this copy"
+                    );
+                    workspace::write_file_atomically(&dest, bytes)?;
+                    return Ok(json!(true));
+                }
+            }
             "save" => {
                 let format = self.originals.get(&path).map(|p| p.1).unwrap_or_default();
                 let dest = if m["as"] == true || path.as_os_str().is_empty() {
@@ -738,7 +751,12 @@ impl Desktop {
                 {
                     history::record_previous_version(&dest, text, false)?;
                 }
-                workspace::write_file_atomically(&dest, format.encode(text))?;
+                let bytes = format.encode(text);
+                ensure!(
+                    bytes.len() <= text_file::MAX_TEXT_BYTES as usize,
+                    "Encoded document exceeds the 32 MiB editing limit"
+                );
+                workspace::write_file_atomically(&dest, bytes)?;
                 self.files.insert(dest.clone());
                 return self.read(dest, 0);
             }
@@ -879,6 +897,29 @@ impl Desktop {
         }
         Ok(Value::Null)
     }
+}
+
+fn drawing_image(path: &Path, thumbnail: bool) -> Result<Value> {
+    use excalidraw_render::{OutputFormat, RenderRequest, Renderer, SceneDocument, Sizing};
+    let source = crate::drawing::read(path)?;
+    if serde_json::from_slice::<Value>(&source)?["elements"]
+        .as_array()
+        .is_some_and(|items| items.iter().all(|e| e["isDeleted"] == true))
+    {
+        return Ok(json!(
+            "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1200' height='800'%3E%3C/svg%3E"
+        ));
+    }
+    let scene = SceneDocument::parse(&source)?;
+    let request = RenderRequest::builder(OutputFormat::Png)
+        .sizing(Sizing::MaxDimension(if thumbnail { 300. } else { 1800. }))
+        .padding(32.)
+        .build()?;
+    let output = Renderer::new().render(&scene, &request)?;
+    Ok(json!(format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(output.artifact().bytes())
+    )))
 }
 
 fn image_uri(path: &Path) -> Result<String> {

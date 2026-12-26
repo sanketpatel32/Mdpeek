@@ -14,11 +14,25 @@
 
 ## Desktop workspace
 
-MDpeek 4.6 uses a bundled Solid 2 interface and native libghostty-vt terminal. The graphics layer uses WebGPU when available and falls back to Canvas. Install the WebView2 Runtime on Windows or WebKitGTK 4.1 on Linux. On macOS the app uses the system WebView.
+MDpeek uses a bundled Solid 2 interface and native libghostty-vt terminal. The graphics layer uses WebGPU when available and falls back to Canvas. Install the WebView2 Runtime on Windows or WebKitGTK 4.1 on Linux. On macOS the app uses the system WebView.
 
 Use Ctrl+P to find a file, Ctrl+F to search the current text and Ctrl+Shift+F to search a folder. Switch Spaces without closing live shells or discarding drafts. Save untitled notes before quitting. When another program edits an open file, compare the versions before replacing either one.
 
-Launch with `--classic` for the previous GPUI interface, including workspace replace, Task Inbox, image markup and document navigation history. The screenshots below and some advanced workflows describe that interface.
+Launch with `--classic` for the previous GPUI interface, including workspace replace, image markup and document navigation history. The screenshots below and some advanced workflows describe that interface.
+
+### Tools in the default interface
+
+Open **Commands** with `Ctrl+Alt+P` and type a name or initials. Open Settings with `Ctrl+,` to search preferences or assign extra shortcuts.
+
+- **Find and replace** opens with `Ctrl+H`. Use the arrow keys to choose a match and Enter to jump. Replace All includes matches beyond the first 200 shown. Regex replacements support numbered captures such as `$1`.
+- **Tabs** can be dragged or moved with Alt+Shift+Left or Right while a tab has focus. Double-click to pin. Preview text with Alt+Enter in Quick Open. **Open second pane** keeps another document editable beside the current one.
+- **Recover drafts** opens local backups as unsaved copies. Text edits are backed up in the webview data store after a short pause. Saving or explicitly discarding a draft clears that backup. Backups can contain sensitive text. PDF annotations still require Save copy.
+- **Task inbox** searches Markdown in up to 1,000 files. Add `!high` or `@due(2027-01-15)` to task text to filter it. **Daily calendar** can carry yesterday’s open tasks into a new note. **Browse templates** supports favorites and editable placeholders such as `{{client}}`.
+- **Personal dictionary** lets you check a document against your own UTF-8 word list. Native spelling suggestions depend on the languages available on your system. Live formatting falls back to plain editing at 100,000 characters.
+- **Git changes on disk** compares a saved file with HEAD using the installed Git executable. **Connections** lists backlinks and possible mentions of the filename. **Version history** can restore a paragraph by position. Review the result before applying it.
+- **Terminal tools** searches a snapshot of the terminal buffer, limited to the last 2 MiB. Saved commands stay on this device and are pasted without pressing Enter. Never save secrets as commands. Shell profiles apply to new terminals.
+- **Revise selection with AI** sends the selected text, model and instruction only when you press Send. Use a chat completions URL on localhost or HTTPS. A supplied key goes to that endpoint for the request and is not saved. Check the destination and preview the proposed edit before applying it.
+- **Manage text extensions** accepts local JSON commands with `edit-selection` permission. These commands wrap selected text with fixed strings. They cannot run scripts or access files or the network.
 
 ## Make room for the document
 

@@ -121,6 +121,29 @@ impl TextFormat {
     }
 }
 
+pub(crate) fn convert(text: &str, encoding: &str, ending: &str) -> Result<Vec<u8>> {
+    let encoding = match encoding {
+        "UTF-8" => Encoding::Utf8,
+        "UTF-8 BOM" => Encoding::Utf8Bom,
+        "UTF-16 LE" => Encoding::Utf16Le,
+        "UTF-16 BE" => Encoding::Utf16Be,
+        _ => anyhow::bail!("Unknown text encoding"),
+    };
+    ensure!(matches!(ending, "LF" | "CRLF"), "Unknown line ending");
+    let format = TextFormat {
+        encoding,
+        crlf: ending == "CRLF",
+        mixed: false,
+    };
+    let value = text.replace("\r\n", "\n").replace('\r', "\n");
+    let bytes = format.encode(&value).into_owned();
+    ensure!(
+        bytes.len() <= MAX_TEXT_BYTES as usize,
+        "Encoded copy exceeds the editing limit"
+    );
+    Ok(bytes)
+}
+
 pub fn read_text(path: &Path) -> Result<(String, TextFormat)> {
     let file = std::fs::File::open(path)?;
     ensure!(
@@ -139,6 +162,20 @@ pub fn read_text(path: &Path) -> Result<(String, TextFormat)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_normalizes_mixed_endings_and_preserves_unicode() {
+        for encoding in ["UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE"] {
+            for ending in ["LF", "CRLF"] {
+                let (text, format) =
+                    TextFormat::decode(convert("a\r\nb\n茶\r", encoding, ending).unwrap()).unwrap();
+                assert_eq!(format.label(), encoding);
+                assert_eq!(format.line_ending(), ending);
+                assert_eq!(text, "a\nb\n茶\n");
+            }
+        }
+        assert!(convert("a", "unknown", "LF").is_err());
+    }
 
     #[test]
     fn preserves_unicode_bom_and_line_endings() {

@@ -1,3 +1,4 @@
+import { dictionary } from "./dictionary.js";
 import { decision, ask } from "./dialogs.js";
 import { editTable } from "./table-editor.js";
 import { LiveSource } from "./live.jsx";
@@ -10,7 +11,14 @@ import {
   htmlMarkdown,
   attachImage,
 } from "./authoring.js";
-import { calendar, inbox, previewFile, library, gitDiff } from "./workspace.js";
+import {
+  calendar,
+  inbox,
+  previewFile,
+  library,
+  gitDiff,
+  gallery,
+} from "./workspace.js";
 import {
   shortcut,
   bindShortcut,
@@ -190,6 +198,23 @@ try {
   );
 } catch {}
 function applyPrefs({ dark_mode, spell, accent, ...settings }) {
+  for (const key of [
+    "hideFormat",
+    "hideFind",
+    "hideTerminal",
+    "vim",
+    "live",
+    "language",
+    "goal",
+    "lightTheme",
+    "darkTheme",
+  ]) {
+    if (Object.hasOwn(settings, key)) {
+      prefs[key] = settings[key];
+      delete settings[key];
+    }
+  }
+  if (!prefs.vim) setNormal(false);
   if (dark_mode != null) s.dark_mode = dark_mode;
   if (spell != null) prefs.spell = spell;
   if (accent != null) prefs.accent = accent;
@@ -315,6 +340,49 @@ function diagnostics() {
   ];
   for (const [label, value] of info)
     modal.append(element("p", label + " · " + value));
+  modal.showModal();
+}
+function encodedCopy(d) {
+  const modal = tool("Save a text copy");
+  const [encoding, ending] = (d.encoding || "UTF-8 · LF").split(" · ");
+  const picker = (label, options, selected) => {
+    const field = element("select", null, { ariaLabel: label });
+    for (const name of options) field.append(element("option", name));
+    if (options.includes(selected)) field.value = selected;
+    const row = element("label", label, { className: "tool-actions" });
+    row.append(field);
+    modal.append(row);
+    return field;
+  };
+  const charset = picker(
+    "Encoding",
+    ["UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE"],
+    encoding,
+  );
+  const newline = picker("Line endings", ["LF", "CRLF"], ending);
+  const status = element("p", "The original file stays unchanged.", {
+    role: "status",
+  });
+  modal.append(
+    status,
+    button("Choose destination…", async () => {
+      try {
+        const result = await call("copyText", {
+          path: d.path,
+          name: "Copy of " + d.name,
+          text: d.text,
+          encoding: charset.value,
+          ending: newline.value,
+        });
+        if (result) {
+          modal.close();
+          notify("Text copy saved");
+        }
+      } catch (e) {
+        status.textContent = e.message;
+      }
+    }),
+  );
   modal.showModal();
 }
 function statistics() {
@@ -1053,7 +1121,8 @@ const reports = {
   ],
 };
 const [reportStatus, setReportStatus] = createSignal("");
-let requestId = 0;
+let requestId = 0,
+  searchTimer;
 async function loadResults(load) {
   const id = ++requestId;
   setResults([]);
@@ -1129,6 +1198,7 @@ function find(replace = false) {
 }
 function popup(name) {
   if (name === "Find in file") return find();
+  clearTimeout(searchTimer);
   requestId++;
   setReportStatus("");
   setMenu(name);
@@ -1191,6 +1261,13 @@ function actions(name) {
       page_width: "standard",
       spell: true,
       accent: "",
+      language: "",
+      vim: false,
+      live: false,
+      goal: 500,
+      hideFind: false,
+      hideTerminal: false,
+      hideFormat: false,
     }).map(([key, value]) =>
       run(
         "Reset " + key.replaceAll("_", " "),
@@ -1201,13 +1278,6 @@ function actions(name) {
         Settings,
       ),
     );
-  if (name === "Drawing gallery")
-    return [...new Set([...s.recent_paths, ...s.files])]
-      .filter((path) => path.toLowerCase().endsWith(".excalidraw"))
-      .map((path) =>
-        run(fileName(path), () => open(path), Drawing, relativePath(path)),
-      );
-  if (name === "New") return newDocs;
   if (name === "Spaces")
     return [
       run("Personalize space", personalizeSpace, LayoutGrid),
@@ -1307,7 +1377,12 @@ function actions(name) {
     run("Open file", () => open(), FolderOpen, "Ctrl O"),
     run("Open folder", folder, FolderOpen, "Ctrl Shift E"),
     run("Diagnostics", diagnostics, Code),
-    run("Drawing gallery", () => popup("Drawing gallery"), Drawing),
+    ...(d ? [run("View options", () => popup("View"), Eye)] : []),
+    run(
+      "Drawing gallery",
+      () => gallery(s.recent_paths, files, open, newDrawing),
+      Drawing,
+    ),
     run("Task inbox", taskInbox, Check),
     run("Customize theme", themeEditor, Settings),
     run(
@@ -1394,7 +1469,17 @@ function actions(name) {
         },
         Columns2,
       ),
+      run("Save with encoding", () => encodedCopy(d), Save),
       run("Writing statistics", statistics, BookOpen),
+      run(
+        "Personal dictionary",
+        () =>
+          dictionary(d, prefs, storePrefs, (before, after) => {
+            if (d === current() && before === d.text) edit(after);
+            else notify("Document changed. Check spelling again.");
+          }),
+        BookOpen,
+      ),
       run("Go to line", goToLine, FileText, "Ctrl G"),
       run(
         "Resume focus layout",
@@ -2673,8 +2758,11 @@ function App() {
               {wordCount() === 1 ? "word" : "words"} ·{" "}
               {Math.ceil(wordCount() / 220)} min
             </button>
-            <button onClick={() => popup("View")}>
-              {doc()?.encoding || "View options"}
+            <button
+              title="Save with encoding or line endings"
+              onClick={() => encodedCopy(current())}
+            >
+              {doc()?.encoding || "UTF-8 · LF"}
             </button>
           </Show>
         </footer>
@@ -2885,6 +2973,7 @@ function App() {
                 onClick={() =>
                   transferSettings(
                     {
+                      ...prefs,
                       ...s.settings,
                       dark_mode: s.dark_mode,
                       spell: prefs.spell,
@@ -2948,17 +3037,27 @@ function App() {
                 const q = e.target.value;
                 setQuery(q);
                 if (menu() === "Search") {
+                  clearTimeout(searchTimer);
+                  requestId++;
+                  setResults([]);
                   if (q.trim().length < 2) {
                     requestId++;
                     setResults([]);
                     setReportStatus("");
                     return;
                   }
-                  loadResults(async () =>
-                    fileResults(
-                      await call("search", { root: s.space.root_dir, text: q }),
-                    ),
-                  );
+                  setReportStatus("Searching…");
+                  searchTimer = setTimeout(() => {
+                    if (menu() === "Search" && query() === q)
+                      loadResults(async () =>
+                        fileResults(
+                          await call("search", {
+                            root: s.space.root_dir,
+                            text: q,
+                          }),
+                        ),
+                      );
+                  }, 160);
                 }
               }}
               onKeyDown={(e) => {
@@ -3007,8 +3106,6 @@ function App() {
                       "Enter at least two characters to search this folder."
                     ) : menu() === "Find in file" && !query() ? (
                       "Type to find text in this file."
-                    ) : menu() === "Drawing gallery" && !query() ? (
-                      "Open a drawing or folder to see drawings here."
                     ) : menu() === "Quick open" && !query() ? (
                       "Open a file or folder to see it here."
                     ) : (

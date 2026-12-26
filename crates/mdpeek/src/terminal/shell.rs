@@ -37,10 +37,24 @@ impl ShellSession {
         cwd: PathBuf,
         size: GridSize,
     ) -> anyhow::Result<Self> {
+        Self::start_with_profile(output, events, input, cwd, size, false)
+    }
+    pub(super) fn start_with_profile(
+        output: async_channel::Sender<Vec<u8>>,
+        events: Arc<TerminalEvents>,
+        input: mpsc::Receiver<Vec<u8>>,
+        cwd: PathBuf,
+        size: GridSize,
+        clean: bool,
+    ) -> anyhow::Result<Self> {
         #[cfg(windows)]
-        let mut command = powershell();
+        let mut command = powershell(clean);
         #[cfg(unix)]
-        let mut command = CommandBuilder::new_default_prog();
+        let mut command = if clean {
+            CommandBuilder::new("/bin/sh")
+        } else {
+            CommandBuilder::new_default_prog()
+        };
         if let Some(dir) = cwd
             .is_dir()
             .then_some(cwd)
@@ -138,14 +152,14 @@ impl ShellSession {
 }
 
 #[cfg(windows)]
-fn powershell() -> CommandBuilder {
+fn powershell(clean: bool) -> CommandBuilder {
     let root = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     let mut command =
         CommandBuilder::new(root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
     command.arg("-NoLogo");
-    if cfg!(test) {
+    if cfg!(test) || clean {
         command.arg("-NoProfile");
     }
     command.args(["-NoExit", "-Command", POWERSHELL_PROMPT]);

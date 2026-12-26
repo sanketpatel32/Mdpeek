@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.0] - 2026-12-26
+
+- Search commands by initials. Drag tabs, pin them, preview a file with Alt+Enter in Quick Open, or open a second editor pane.
+- Use Ctrl+H for regex, whole-word and case-sensitive replacements with a preview and undo. Recover local drafts as unsaved copies after a crash.
+- Turn on live Markdown formatting, rearrange paragraphs, paste formatted text and spreadsheets, resize images, and track a daily writing goal.
+- Filter open tasks by priority or deadline. Browse templates, daily notes, drawings, backlinks and possible unlinked mentions.
+- Compare local Git changes and saved versions, restore individual paragraphs, and preview print themes and chapter breaks.
+- Search PDF text, bookmark pages, manage annotations, sort spreadsheets, and search or reuse terminal commands.
+- Customize themes, shortcuts, Spaces, spelling and the toolbar. Optional selection editing supports local models or an HTTPS chat completions endpoint. No model is contacted automatically.
+- Folder scans run in the background. Inactive media tabs load on demand. The Windows updater can reuse cached installer blocks and still verifies the complete installer signature.
+
 ## [4.8.0] - 2026-12-26
 
 - Filter version history by date or size, compare a saved version with the current document, and open it as a separate copy.

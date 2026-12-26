@@ -413,3 +413,55 @@ main[data-terminal="Warm"] .terminal canvas {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 3em;
 }
+.tool .tool-actions input[type="checkbox"] {
+  min-width: 0;
+  width: auto;
+  padding: 0;
+}
+.tool label.tool-actions {
+  display: flex;
+  justify-content: space-between;
+  min-height: 38px;
+}
+.tool label.tool-actions input[type="color"] {
+  height: 32px;
+  flex: 0 0 66px;
+  min-width: 0;
+  padding: 2px;
+  cursor: pointer;
+}
+.tool label:has(input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.matches .inbox-item {
+  height: auto;
+  padding: 10px 12px;
+  line-height: 1.5;
+}
+.inbox-item small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.inbox-item[data-urgent="true"] small {
+  color: var(--accent);
+}
+.drawings img {
+  margin-bottom: 8px;
+  background: white;
+  width: 100%;
+}
+.drawings small {
+  display: block;
+  padding: 3px 7px;
+  color: var(--muted);
+}
+.link-map > div > button {
+  position: relative;
+}
+.link-map > div > button[aria-pressed="true"] {
+  border-color: var(--accent);
+}
