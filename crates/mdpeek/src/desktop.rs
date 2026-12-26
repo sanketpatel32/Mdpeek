@@ -52,14 +52,21 @@ pub fn run() -> Result<()> {
         crate::search_index::cleanup(&settings::config_dir().join("cache"));
         while let Ok((msg, root, path)) = queue.recv() {
             let mut worker = Desktop::default();
-            worker.roots.extend(root);
+            worker.roots.extend(root.clone());
             worker.files.extend(path);
             let response = worker.response(&msg);
+            let warm = root
+                .filter(|_| msg["op"] == "files" && response.get("error").is_none())
+                .map(|root| (root, worker.files.iter().cloned().collect::<Vec<_>>()));
             if replies
                 .send_event(Message::Background(response, worker.files))
                 .is_err()
             {
                 break;
+            }
+            // Show the tree as soon as the names are known. Index on the worker.
+            if let Some((root, files)) = warm {
+                crate::search_index::candidates(&root, &files, "");
             }
         }
     });
@@ -669,7 +676,6 @@ impl Desktop {
             "files" => {
                 let dir = root.context("No folder")?;
                 let files = workspace::collect_files(&dir, 10000);
-                crate::search_index::candidates(&dir, &files, "");
                 self.files.extend(files.iter().cloned());
                 return Ok(json!(files));
             }

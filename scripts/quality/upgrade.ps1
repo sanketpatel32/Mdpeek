@@ -1,9 +1,23 @@
 param([Parameter(Mandatory)][string]$Installer)
 $ErrorActionPreference = "Stop"
 if ($env:GITHUB_ACTIONS -ne "true" -or $env:RUNNER_OS -ne "Windows") { throw "Runner only" }
-$old = Join-Path $env:RUNNER_TEMP "mdpeek-5.0.0-setup.exe"
-Invoke-WebRequest "https://github.com/sanketpatel32/Mdpeek/releases/download/v5.0.0/mdpeek-5.0.0-setup.exe" -OutFile $old
-if ((Get-FileHash $old).Hash -ne "b2c97f8749a42150947f306a60f56380f47a071d01f2fe73e71ddaebda225896") { throw "Baseline checksum mismatch" }
+# Build the delta from the most recent stable installer preceding this tag.
+if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+$') { throw "Invalid release version" }
+$version = [version]$env:RELEASE_TAG.Substring(1)
+$releases = Invoke-RestMethod "https://api.github.com/repos/sanketpatel32/Mdpeek/releases?per_page=30" -Headers @{Authorization="Bearer $env:GH_TOKEN"}
+$previous = $releases | Where-Object {
+    !$_.draft -and !$_.prerelease -and $_.tag_name -match '^v\d+\.\d+\.\d+$' -and [version]$_.tag_name.Substring(1) -lt $version
+} | Sort-Object { [version]$_.tag_name.Substring(1) } -Descending | Select-Object -First 1
+if (!$previous) { throw "Missing previous stable version" }
+$tag = $previous.tag_name
+$name = "mdpeek-$($tag.Substring(1))-setup.exe"
+$digest = ($previous.assets | Where-Object name -eq $name).digest
+if ($digest -notmatch '^sha256:[a-f0-9]{64}$') { throw "Missing release digest" }
+$old = Join-Path $env:RUNNER_TEMP $name
+Invoke-WebRequest "https://github.com/sanketpatel32/Mdpeek/releases/download/$tag/$name" -OutFile $old
+if ((Get-FileHash $old).Hash -ne $digest.Substring(7)) { throw "Baseline checksum mismatch" }
+Write-Host "Verified previous release $tag"
+Remove-Item Env:GH_TOKEN
 $program = "C:\Program Files\mdpeek\mdpeek.exe"
 function Install-MdpeekTestBuild([string]$Path) {
     $proc = Start-Process -FilePath $Path -ArgumentList "/S" -PassThru -Wait -WindowStyle Hidden

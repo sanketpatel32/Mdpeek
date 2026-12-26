@@ -198,6 +198,7 @@ try {
     JSON.parse(localStorage.getItem("mdpeek.preferences") || "{}"),
   );
 } catch {}
+prefs.spaces = Object.assign(Object.create(null), prefs.spaces);
 const localKeys = [
   "goal",
   "vim",
@@ -245,16 +246,11 @@ function switchPreferences() {
 function scopePreferences(enable) {
   const key = s.space.name;
   if (enable) defaults = snapshot();
-  Object.defineProperty(prefs.spaces, key, {
-    configurable: true,
-    writable: true,
-    enumerable: true,
-    value: {
-      ...prefs.spaces[key],
-      options: enable ? snapshot() : null,
-      width: "",
-    },
-  });
+  prefs.spaces[key] = {
+    ...prefs.spaces[key],
+    options: enable ? snapshot() : null,
+    width: "",
+  };
   switchPreferences();
   storePrefs();
   update(true);
@@ -1149,9 +1145,9 @@ async function nameSpace(rename) {
     if (value !== s.space.name && Object.hasOwn(prefs.spaces, s.space.name)) {
       prefs.spaces[value] = prefs.spaces[s.space.name];
       delete prefs.spaces[s.space.name];
-      storePrefs();
     }
     s.space.name = value;
+    storePrefs();
     update(true);
   } else await changeSpace(emptySpace(value));
 }

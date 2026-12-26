@@ -301,6 +301,20 @@ try {
         await page.waitForFunction(
           () => document.querySelector(".cm-line")?.textContent === "# WRITING",
         );
+        await page.getByRole("button", { name: "Spaces", exact: true }).click();
+        await page.getByRole("button", { name: /Rename space/ }).click();
+        const field = page.getByLabel("Space name", { exact: true });
+        await field.fill("Journal");
+        await field.press("Enter");
+        await page.waitForFunction(
+          () =>
+            JSON.parse(localStorage.getItem("mdpeek.preferences")).spaces
+              .Journal?.options?.view.vim === true,
+        );
+        const saved = await page.evaluate(() =>
+          JSON.parse(localStorage.getItem("mdpeek.preferences")),
+        );
+        assert.ok(!saved.vim && !saved.spaces.Default);
         await command(page, "Settings");
         await page.getByLabel("Use separate settings").uncheck();
         assert.equal(

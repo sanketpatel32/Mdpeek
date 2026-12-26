@@ -133,6 +133,8 @@ jobs:
           if (Test-Path $program) { throw "uninstaller left mdpeek.exe behind" }
 
       - name: Test upgrade and rollback
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/quality/upgrade.ps1 -Installer (Resolve-Path "artifacts/mdpeek-${{ steps.ver.outputs.version }}-setup.exe")

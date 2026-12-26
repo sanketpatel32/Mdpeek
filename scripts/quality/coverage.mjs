@@ -2,21 +2,25 @@ import { readFileSync, appendFileSync } from "node:fs";
 const [area, report] = process.argv.slice(2);
 const raw = JSON.parse(readFileSync(report));
 const totals = area === "native" ? raw.data[0].totals : raw.total;
-const floors = JSON.parse(
+const baseline = JSON.parse(
   readFileSync(new URL("coverage.json", import.meta.url)),
-)[area];
-let summary = "### " + area + " coverage\n\n";
+);
+let summary =
+  "### " + area + " coverage against " + baseline.reference + "\n\n";
 for (const metric of ["lines", "functions"]) {
   const value = totals[metric].percent ?? totals[metric].pct;
-  if (!Number.isFinite(value) || value < floors[metric]) process.exitCode = 1;
+  const change = Number((value - baseline[area][metric]).toFixed(2));
+  // Leave room for instrumentation differences between toolchain versions.
+  if (!Number.isFinite(change) || change < -0.25) process.exitCode = 1;
   summary +=
     "- " +
     metric +
     " " +
     value.toFixed(2) +
-    "% (baseline " +
-    floors[metric] +
-    "%)\n";
+    "% (" +
+    (change > 0 ? "+" : "") +
+    change.toFixed(2) +
+    " percentage points)\n";
 }
 console.log(summary);
 if (process.env.GITHUB_STEP_SUMMARY)
