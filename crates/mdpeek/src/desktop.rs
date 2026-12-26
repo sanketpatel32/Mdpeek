@@ -375,6 +375,9 @@ impl Desktop {
         }
         match op {
             "title" => {}
+            "releaseBuffer" => {
+                self.originals.remove(&path);
+            }
             "checkUpdate" => {
                 ensure!(!self.checking, "Already checking for updates");
                 return Ok(json!(self.update.as_ref().map(|item| &item.version)));
@@ -596,6 +599,8 @@ impl Desktop {
                     self.shell_dirs
                         .extend(space.terminal.directories().cloned());
                 }
+                session.recent_folders.retain(|dir| dir.is_dir());
+                self.roots.extend(session.recent_folders.iter().cloned());
                 self.files.extend(
                     session
                         .recent_paths
@@ -627,6 +632,13 @@ impl Desktop {
                         .chain(&state.pinned_paths)
                         .all(|p| self.files.contains(p)),
                     "Unknown file"
+                );
+                ensure!(
+                    state
+                        .recent_folders
+                        .iter()
+                        .all(|root| self.roots.contains(root)),
+                    "Unknown recent folder"
                 );
                 settings::save_session(&state)?;
             }

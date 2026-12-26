@@ -75,10 +75,14 @@ export function Terminal(props) {
     if (disposed) return;
     applyProfile();
     toolsById.set(id, () =>
-      terminalTools(current, (text) => {
-        input.focus();
-        send("paste", { text });
-      }),
+      terminalTools(
+        current,
+        (text) => {
+          input.focus();
+          send("paste", { text });
+        },
+        () => send("output"),
+      ),
     );
     panes.set(id, (f) => {
       current = f;

@@ -96,7 +96,10 @@ export async function inbox(root, buffers, jump) {
             group.selectedIndex
           ],
       );
-      status.textContent = matches.length + " open tasks · Up to 1,000 files";
+      status.textContent =
+        matches.length +
+        (matches.length === 1 ? " open task" : " open tasks") +
+        " · Up to 1,000 files";
       for (const t of matches) {
         const row = button(t.text, () => {
           modal.close();

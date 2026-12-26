@@ -19,6 +19,7 @@ mod platform {
     use minisign_verify::{PublicKey, Signature};
     use semver::Version;
     use serde::Deserialize;
+    use sha2::{Digest, Sha256};
     use tempfile::TempDir;
     use windows_sys::{
         Win32::{
@@ -53,6 +54,8 @@ mod platform {
     struct Installer {
         url: String,
         signature: String,
+        #[serde(default)]
+        blocks: Vec<String>,
     }
 
     pub struct PreparedUpdate {
@@ -146,6 +149,58 @@ mod platform {
         Ok(bytes)
     }
 
+    const BLOCK: usize = 4096;
+    const CACHE_LIMIT: usize = 64 * BLOCK;
+
+    // Fetch at most two ranges around the longest unchanged run. The final
+    // signature verification is authoritative, even when the cache matches.
+    fn reusable(bytes: &[u8], hashes: &[String]) -> Option<std::ops::Range<usize>> {
+        let mut start = 0;
+        let mut longest = 0..0;
+        for (index, (block, expected)) in bytes.chunks_exact(BLOCK).zip(hashes).take(64).enumerate()
+        {
+            if STANDARD.encode(Sha256::digest(block)) != *expected {
+                start = index + 1;
+            } else if index + 1 - start > longest.len() {
+                longest = start..index + 1;
+            }
+        }
+        (longest.len() >= 8).then_some(longest.start * BLOCK..longest.end * BLOCK)
+    }
+
+    fn partial(
+        agent: &ureq::Agent,
+        release: &Installer,
+        cache: &std::path::Path,
+    ) -> Result<Vec<u8>> {
+        let mut cached = Vec::new();
+        File::open(cache)?
+            .take(CACHE_LIMIT as u64)
+            .read_to_end(&mut cached)?;
+        let range = reusable(&cached, &release.blocks).context("No reusable blocks")?;
+        let request = |spec: String, limit: u64| -> Result<Vec<u8>> {
+            let mut response = agent.get(&release.url).header("Range", spec).call()?;
+            ensure!(response.status().as_u16() == 206, "Server ignored range");
+            Ok(response
+                .body_mut()
+                .with_config()
+                .limit(limit)
+                .read_to_vec()?)
+        };
+        let mut bytes = if range.start == 0 {
+            Vec::new()
+        } else {
+            request(format!("bytes=0-{}", range.start - 1), range.start as u64)?
+        };
+        ensure!(bytes.len() == range.start, "Incomplete prefix");
+        bytes.extend_from_slice(&cached[range.clone()]);
+        bytes.extend(request(
+            format!("bytes={}-", range.end),
+            MAX_INSTALLER_BYTES - range.end as u64,
+        )?);
+        Ok(bytes)
+    }
+
     fn release_filename(version: &Version, url: &str) -> Result<String> {
         let filename = format!("mdpeek-{version}-setup.exe");
         ensure!(
@@ -167,8 +222,61 @@ mod platform {
             && fields.next().is_none()
     }
 
+    fn cleanup_staged(temp: &std::path::Path) {
+        use std::os::windows::fs::MetadataExt;
+        let Ok(entries) = std::fs::read_dir(temp) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(suffix) = name.to_str().and_then(|s| s.strip_prefix("mdpeek-update-")) else {
+                continue;
+            };
+            if suffix.len() != 6 || !suffix.bytes().all(|c| c.is_ascii_alphanumeric()) {
+                continue;
+            }
+            let dir = entry.path();
+            let Ok(meta) = dir.symlink_metadata() else {
+                continue;
+            };
+            if !meta.is_dir()
+                || meta.file_attributes() & 0x400 != 0
+                || meta
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.elapsed().ok())
+                    .is_none_or(|age| age.as_secs() <= 7 * 86400)
+            {
+                continue;
+            }
+            let Ok(children) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            let children = children.collect::<std::io::Result<Vec<_>>>();
+            let Ok(children) = children else { continue };
+            let [installer] = children.as_slice() else {
+                continue;
+            };
+            let file = installer.file_name();
+            if file
+                .to_str()
+                .and_then(|n| n.strip_prefix("mdpeek-"))
+                .and_then(|n| n.strip_suffix("-setup.exe"))
+                .is_some_and(|v| Version::parse(v).is_ok())
+                && installer.file_type().is_ok_and(|kind| kind.is_file())
+                && std::fs::remove_file(installer.path()).is_ok()
+            {
+                let _ = std::fs::remove_dir(dir);
+            }
+        }
+    }
+
     pub fn prepare() -> Result<Option<PreparedUpdate>> {
         ensure!(supported(), "updates require the Windows installer");
+        let local_app_data =
+            std::env::var_os("LOCALAPPDATA").context("local user data directory is unavailable")?;
+        let temp = PathBuf::from(local_app_data).join("Temp");
+        cleanup_staged(&temp);
         let agent = ureq::Agent::config_builder()
             .https_only(true)
             .max_redirects(5)
@@ -198,15 +306,16 @@ mod platform {
             matches_signed_release(signature.trusted_comment(), &version, &filename),
             "installer signature has the wrong release version"
         );
-        let mut bytes = fetch(&agent, &release.url, MAX_INSTALLER_BYTES)
-            .context("could not download the installer")?;
+        let cache = crate::settings::config_dir().join("updater-blocks.bin");
+        let mut bytes = match partial(&agent, &release, &cache) {
+            Ok(candidate) if public_key.verify(&candidate, &signature, false).is_ok() => candidate,
+            _ => fetch(&agent, &release.url, MAX_INSTALLER_BYTES)
+                .context("could not download the installer")?,
+        };
         public_key
             .verify(&bytes, &signature, false)
             .context("installer signature verification failed")?;
 
-        let local_app_data =
-            std::env::var_os("LOCALAPPDATA").context("local user data directory is unavailable")?;
-        let temp = PathBuf::from(local_app_data).join("Temp");
         let directory = tempfile::Builder::new()
             .prefix("mdpeek-update-")
             .tempdir_in(temp)?;
@@ -235,6 +344,12 @@ mod platform {
             .verify(&bytes, &signature, false)
             .context("staged installer signature verification failed")?;
 
+        if !cache.is_symlink() {
+            let _ = crate::workspace::write_file_atomically(
+                &cache,
+                &bytes[..bytes.len().min(CACHE_LIMIT)],
+            );
+        }
         Ok(Some(PreparedUpdate {
             version: version.to_string(),
             installer,
@@ -246,6 +361,19 @@ mod platform {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn reusable_ranges_are_bounded_and_skip_changed_blocks() {
+            let mut bytes = vec![1; CACHE_LIMIT + BLOCK];
+            let hashes = bytes
+                .chunks_exact(BLOCK)
+                .map(|chunk| STANDARD.encode(Sha256::digest(chunk)))
+                .collect::<Vec<_>>();
+            bytes[BLOCK] = 0;
+            assert_eq!(reusable(&bytes, &hashes), Some(2 * BLOCK..CACHE_LIMIT));
+            assert_eq!(reusable(&bytes, &hashes[..7]), None);
+            assert_eq!(reusable(&bytes, &[]), None);
+        }
 
         #[test]
         fn installer_url_and_signed_fields_bind_the_release() {

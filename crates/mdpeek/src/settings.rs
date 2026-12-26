@@ -20,6 +20,7 @@ pub struct SessionState {
     pub active_space: usize,
     pub pinned_paths: Vec<PathBuf>,
     pub recent_paths: Vec<PathBuf>,
+    pub recent_folders: Vec<PathBuf>,
     pub dark_mode: bool,
 }
 

@@ -322,3 +322,94 @@ main[data-terminal="Warm"] .terminal canvas {
     background: none;
   }
 }
+.link-map {
+  display: grid;
+  grid-template-columns: minmax(70px, 1fr) minmax(110px, 2fr);
+  align-items: center;
+  gap: 12px;
+  max-height: 32dvh;
+  overflow: auto;
+}
+.link-map strong {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+.link-map > div {
+  padding-left: 12px;
+  border-left: 2px solid var(--line);
+}
+.link-map button,
+.link-map + pre button {
+  display: block;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  margin-block: 6px;
+}
+.editor {
+  position: relative;
+}
+.live-source {
+  position: absolute;
+  pointer-events: none;
+  top: 0;
+  bottom: 0;
+  margin: 0;
+  overflow: hidden;
+  background: none;
+  border-radius: 0;
+  overflow-wrap: break-word;
+  color: var(--ink);
+  font:
+    calc(14px * var(--zoom))/23px Consolas,
+    monospace;
+  padding: 24px;
+  tab-size: 4;
+}
+.live-source span {
+  white-space: inherit;
+  overflow: visible;
+}
+.live-source .heading,
+.live-source .bold {
+  text-shadow: 0.4px 0 currentColor;
+}
+.live-source .heading,
+.live-source .link,
+.live-source .inline-code {
+  color: var(--accent);
+}
+.live-source .link {
+  text-decoration: underline;
+}
+.live-source .strike {
+  text-decoration: line-through;
+}
+.live-source .italic {
+  font-style: italic;
+}
+.live-source .quote {
+  color: var(--muted);
+}
+.live-source + textarea {
+  color: transparent;
+  caret-color: var(--ink);
+  position: relative;
+}
+.live-source + textarea::selection {
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+}
+@media (forced-colors: active) {
+  .live-source {
+    visibility: hidden;
+  }
+  .live-source + textarea {
+    color: CanvasText;
+  }
+}
+.prose > p,
+.prose > pre,
+.prose > table {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 3em;
+}

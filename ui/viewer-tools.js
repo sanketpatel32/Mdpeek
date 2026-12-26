@@ -73,7 +73,7 @@ export function pdfNavigator(doc, go, changed) {
     if (offset >= filtered.length) offset = 0;
     status.textContent = filtered.length
       ? filtered.length +
-        " pages · " +
+        (filtered.length === 1 ? " page · " : " pages · ") +
         (offset + 1) +
         "–" +
         Math.min(offset + 9, filtered.length)
@@ -128,25 +128,36 @@ export function pdfNavigator(doc, go, changed) {
   modal.showModal();
   render();
 }
-export function terminalTools(frame, paste) {
+export function terminalTools(frame, paste, output) {
   const modal = tool("Terminal tools");
   const query = element("input", null, {
-    placeholder: "Find in visible output",
-    ariaLabel: "Find in visible output",
+    placeholder: "Find in terminal output",
+    ariaLabel: "Find in terminal output",
   });
   const results = element("div", null, { className: "matches" });
+  let history;
   const pages = [
     frameLines(
       frame?.cells || [],
       Math.max(1, ...(frame?.cells || []).map((c) => c[1] + 1)),
     ),
   ];
+  output().then((text) => {
+    if (text && modal.open) {
+      history = text.split("\n");
+      query.oninput();
+    }
+  });
   query.oninput = () => {
     results.replaceChildren();
-    const lines = new Set(findMatches(pages, query.value).map((h) => h.text));
+    if (!query.value) return;
+    const term = query.value.toLowerCase();
+    const lines = history
+      ? history.filter((line) => line.toLowerCase().includes(term)).slice(-200)
+      : new Set(findMatches(pages, query.value).map((h) => h.text));
     for (const line of lines) results.append(element("pre", line));
-    if (!lines.size && query.value)
-      results.textContent = "No matches in the visible screen.";
+    if (!results.childElementCount)
+      results.textContent = "No matches in terminal output.";
   };
   const command = element("input", null, {
     placeholder: "Command to save",

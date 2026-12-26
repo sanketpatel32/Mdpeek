@@ -166,6 +166,7 @@ pub struct Mdpeek {
     pinned_paths: Vec<PathBuf>,
     welcome_pins: bool,
     recent_paths: Vec<PathBuf>,
+    recent_folders: Vec<PathBuf>,
     restoring: bool,
     tree_state: Entity<TreeState>,
     status_message: Option<SharedString>,
@@ -582,6 +583,7 @@ impl Mdpeek {
             visible_drawing: None,
             pinned_paths: unique_existing_files(session.pinned_paths).collect(),
             welcome_pins: false,
+            recent_folders: session.recent_folders,
             recent_paths: recent_files(
                 session
                     .recent_paths
@@ -680,6 +682,7 @@ impl Mdpeek {
             active_space: self.active_space,
             pinned_paths: self.pinned_paths.clone(),
             recent_paths: self.recent_paths.clone(),
+            recent_folders: self.recent_folders.clone(),
             dark_mode: cx.theme().is_dark(),
         };
         if let Err(error) = save_session(&state) {
@@ -1009,6 +1012,9 @@ impl Mdpeek {
         self.tree_state.update(cx, |tree, cx| {
             tree.set_items(items, cx);
         });
+        self.recent_folders.retain(|folder| folder != &path);
+        self.recent_folders.insert(0, path.clone());
+        self.recent_folders.truncate(8);
         self.space.root_dir = Some(path.clone());
         self.sync_explorer_selection(cx);
         self.space.sidebar_visible = true;

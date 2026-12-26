@@ -72,6 +72,13 @@ impl WebTerminal {
                 )))?;
             }
             "copy" => return Ok(json!(self.engine.selected_text())),
+            "output" => {
+                use ghostty_vt::fmt::{Formatter, FormatterOptions};
+                let bytes =
+                    Formatter::new(vt, FormatterOptions::new().with_trim(true))?.format_alloc()?;
+                let start = bytes.len().saturating_sub(2 * 1024 * 1024);
+                return Ok(json!(String::from_utf8_lossy(&bytes[start..])));
+            }
             "keys" | "paste" => {
                 let input = if args["op"] == "paste" {
                     TerminalInput::Paste(text())

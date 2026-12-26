@@ -79,62 +79,91 @@ function diagram(host, data) {
   host.replaceWith(svg);
 }
 export function Preview(p) {
-  let el;
+  let el, timer;
+  onCleanup(() => clearTimeout(timer));
   createEffect(
     () => [p.text, p.path],
     ([text, path]) => {
-      const host = el;
-      host.innerHTML = preview(text);
-      for (const block of host.querySelectorAll(
-        "pre > code.language-mermaid",
-      )) {
-        call("mermaid", { text: block.textContent }).then((data) =>
-          diagram(block.parentElement, data),
-        );
+      clearTimeout(timer);
+      if (text.length > 64000) {
+        timer = setTimeout(() => render(text, path), 160);
+        return;
       }
-      for (const b of host.querySelectorAll("blockquote p:first-child")) {
-        if (/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i.test(b.textContent))
-          b.parentElement.classList.add("callout");
-      }
-      if (text.includes("$") && window.ipc) {
-        const walk = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
-        const nodes = [];
-        while (walk.nextNode())
-          if (
-            !walk.currentNode.parentElement.closest("code,pre") &&
-            walk.currentNode.data.includes("$")
-          )
-            nodes.push(walk.currentNode);
-        for (const node of nodes) {
-          const parts = node.data.split(/\${1,2}([^$\n]+)\${1,2}/g);
-          if (parts.length > 1)
-            Promise.all(
-              parts.map((t, i) => (i % 2 ? call("math", { text: t }) : t)),
-            ).then((parts) => (node.data = parts.join("")));
-        }
-      }
-      const tasks = p.tasks;
-      host.querySelectorAll("input").forEach((box, i) => {
-        box.type = "checkbox";
-        box.disabled = !tasks[i];
-        box.onchange = () => p.toggle(tasks[i]);
-      });
-      for (const img of host.querySelectorAll("img")) {
-        const src = img.getAttribute("src");
-        if (!src || src.startsWith("data:")) continue;
-        img.removeAttribute("src");
-        if (path && !/^\w+:/.test(src))
-          call("relative", {
-            path,
-            root: p.root,
-            text: decodeURI(src),
-            image: true,
-          })
-            .then((uri) => (img.src = uri))
-            .catch(() => (img.title = "Image unavailable"));
-      }
+      render(text, path);
     },
   );
+  function render(text, path) {
+    const host = el;
+    const template = document.createElement("template");
+    template.innerHTML = preview(text);
+    const before = Array.from(host.childNodes),
+      after = Array.from(template.content.childNodes);
+    let first = 0,
+      tail = 0;
+    while (
+      first < Math.min(before.length, after.length) &&
+      before[first].isEqualNode(after[first])
+    )
+      first++;
+    while (
+      tail < Math.min(before.length, after.length) - first &&
+      before.at(-1 - tail).isEqualNode(after.at(-1 - tail))
+    )
+      tail++;
+    const marker = before[before.length - tail] || null;
+    for (const node of before.slice(first, before.length - tail)) node.remove();
+    for (const node of after.slice(first, after.length - tail))
+      host.insertBefore(node, marker);
+    for (const block of host.querySelectorAll("pre > code.language-mermaid")) {
+      call("mermaid", { text: block.textContent }).then((data) =>
+        diagram(block.parentElement, data),
+      );
+    }
+    for (const b of host.querySelectorAll("blockquote p:first-child")) {
+      if (/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i.test(b.textContent))
+        b.parentElement.classList.add("callout");
+    }
+    if (text.includes("$") && window.ipc) {
+      const walk = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      while (walk.nextNode())
+        if (
+          !walk.currentNode.parentElement.closest("code,pre") &&
+          walk.currentNode.data.includes("$")
+        )
+          nodes.push(walk.currentNode);
+      for (const node of nodes) {
+        const parts = node.data.split(/\${1,2}([^$\n]+)\${1,2}/g);
+        if (parts.length > 1)
+          Promise.all(
+            parts.map((t, i) => (i % 2 ? call("math", { text: t }) : t)),
+          ).then((parts) => (node.data = parts.join("")));
+      }
+    }
+    const tasks = p.tasks;
+    host.querySelectorAll("input").forEach((box, i) => {
+      box.type = "checkbox";
+      box.disabled = !tasks[i];
+      box.onchange = () => {
+        if (p.text === text) p.toggle(tasks[i]);
+        else box.checked = !box.checked;
+      };
+    });
+    for (const img of host.querySelectorAll("img")) {
+      const src = img.getAttribute("src");
+      if (!src || src.startsWith("data:")) continue;
+      img.removeAttribute("src");
+      if (path && !/^\w+:/.test(src))
+        call("relative", {
+          path,
+          root: p.root,
+          text: decodeURI(src),
+          image: true,
+        })
+          .then((uri) => (img.src = uri))
+          .catch(() => (img.title = "Image unavailable"));
+    }
+  }
   return (
     <article
       ref={el}
