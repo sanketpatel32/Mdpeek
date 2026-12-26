@@ -69,8 +69,7 @@ try {
         .waitFor();
       await search.fill("");
       const after = await shot();
-      if (!before.equals(after))
-        await writeFile(prefix + "-after.png", after);
+      if (!before.equals(after)) await writeFile(prefix + "-after.png", after);
       await page.keyboard.press("Escape");
       await source.focus();
       await page.keyboard.press("Control+g");
@@ -94,8 +93,10 @@ try {
       await page.getByRole("button", { name: "Undo", exact: true }).click();
       assert.equal(await source.inputValue(), "# Writing\n\nNote note notes");
       await page.getByRole("button", { name: "Commands", exact: true }).click();
-      await page.getByPlaceholder("Search commands").fill("osp");
-      await page.keyboard.press("Enter");
+      const commands = page.getByPlaceholder("Search commands");
+      await commands.fill("osp");
+      await page.getByRole("button", { name: "Open second pane" }).waitFor();
+      await commands.press("Enter");
       assert.equal(
         await page.getByLabel("Second document").inputValue(),
         "# Writing\n\nNote note notes",
@@ -106,12 +107,14 @@ try {
           request.onsuccess = () => resolve(request.result);
           request.onerror = () => reject(request.error);
         });
-        const count = await new Promise((resolve) => {
-          const read = db.transaction("drafts").objectStore("drafts").count();
+        const records = await new Promise((resolve) => {
+          const read = db.transaction("drafts").objectStore("drafts").getAll();
           read.onsuccess = () => resolve(read.result);
         });
         db.close();
-        return count > 0;
+        return records.some(
+          (row) => row.text === "# Writing\n\nNote note notes",
+        );
       });
       await page.reload();
       await page

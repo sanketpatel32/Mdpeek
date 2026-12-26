@@ -57,6 +57,12 @@ test("palette favors exact matches and recent actions, supports initials", () =>
     "Settings",
   );
 });
+test("command initials outrank shorter subsequence matches", () => {
+  const items = ["Move lines up", "Open second pane"].map((label) => ({
+    label,
+  }));
+  assert.equal(ranked(items, "osp", {})[0].label, "Open second pane");
+});
 test("pasting TSV escapes pipes and URLs wrap the selected label", () => {
   assert.equal(
     pasteMarkdown("a\tb\r\n1\t2|3", ""),

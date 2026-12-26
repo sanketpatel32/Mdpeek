@@ -80,14 +80,20 @@ export function ranked(items, query, usage) {
           gap += next - pos - 1;
           pos = next;
         }
+        const initials = label
+          .split(/\s+/)
+          .map((word) => word[0])
+          .join("");
         score =
           label === q
             ? 500
             : label.startsWith(q)
               ? 300
-              : source.includes(q)
-                ? 200
-                : 100 - Math.min(95, gap);
+              : initials === q
+                ? 250
+                : source.includes(q)
+                  ? 200
+                  : 100 - Math.min(95, gap);
       }
       const use = usage[item.label];
       if (use?.count)
