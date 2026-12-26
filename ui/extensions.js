@@ -10,6 +10,9 @@ const rights = {
   "read-document": "Read the current document",
   "edit-selection": "Propose replacing the selection",
   "edit-document": "Propose replacing the document",
+  "read-tabs": "Read open tab names in this Space",
+  "create-note": "Propose a new unsaved note",
+  "show-report": "Display a report",
   notify: "Show a message",
 };
 let runtime;
@@ -30,7 +33,7 @@ function parse(text) {
   return { name: name.trim(), permissions: [...new Set(permissions)], code };
 }
 export function manageExtensions(prefs, save) {
-  const modal = tool("Text extensions");
+  const modal = tool("Extensions");
   const list = element("div");
   const form = element("textarea", null, {
     ariaLabel: "Extension JSON",
@@ -53,7 +56,7 @@ export function manageExtensions(prefs, save) {
     ),
     element(
       "p",
-      "Scripts receive input.selection or input.document when granted. Return one of selection, document or message. No network, native commands or file access.",
+      "Scripts receive input.selection, input.document or input.tabs when granted. Return one of selection, document, note, report or message. No network, native commands or file access.",
     ),
   );
   const status = element(
@@ -82,13 +85,24 @@ export function manageExtensions(prefs, save) {
       const ext = parse(form.value);
       if (prefs.extensions?.some((x) => x.name === ext.name))
         throw Error("Name already in use.");
+      const granted = new Set(ext.permissions);
       const grant = tool("Allow " + ext.name + "?");
       grant.append(
-        ...ext.permissions.map((p) => element("p", rights[p])),
+        ...ext.permissions.map((p) => {
+          const row = element("label");
+          const box = element("input", null, {
+            checked: true,
+            type: "checkbox",
+          });
+          box.onchange = () =>
+            box.checked ? granted.add(p) : granted.delete(p);
+          row.append(box, " " + rights[p]);
+          return row;
+        }),
         element("pre", ext.code),
         button("Allow and install", () => {
           prefs.extensions ??= [];
-          prefs.extensions.push(ext);
+          prefs.extensions.push({ ...ext, permissions: [...granted] });
           save();
           draw();
           grant.close();
@@ -112,12 +126,15 @@ export async function runExtension(
   replace,
   applyDocument,
   notify,
+  tabs,
+  createNote,
 ) {
   try {
     const allowed = new Set(ext.permissions);
     const input = {};
     if (allowed.has("read-selection")) input.selection = selection;
     if (allowed.has("read-document")) input.document = text;
+    if (allowed.has("read-tabs")) input.tabs = tabs();
     const data = JSON.stringify(input);
     if (data.length > 1000000)
       throw Error("Extension input exceeds 1 million characters.");
@@ -142,6 +159,16 @@ export async function runExtension(
     const [key] = Object.keys(output);
     if (Object.keys(output).length !== 1 || typeof output[key] !== "string")
       throw Error("Return one string result.");
+    if (key === "note" && allowed.has("create-note"))
+      return review("", output.note, ext.name, "Open new note", () =>
+        createNote(output.note),
+      );
+    if (key === "report" && allowed.has("show-report")) {
+      const modal = tool(ext.name);
+      modal.append(element("pre", output.report));
+      modal.showModal();
+      return;
+    }
     if (key === "message" && allowed.has("notify"))
       return notify(output.message.slice(0, 500));
     if (!["selection", "document"].includes(key) || !allowed.has("edit-" + key))

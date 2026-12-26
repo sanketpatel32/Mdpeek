@@ -163,6 +163,7 @@ jobs:
         run: |
           node scripts/quality/browser.mjs
           node scripts/quality/coverage.mjs interface quality-results/coverage.json
+          node scripts/quality/visual.mjs
       - uses: actions/upload-artifact@v7
         if: always()
         with:

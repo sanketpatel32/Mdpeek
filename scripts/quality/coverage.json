@@ -1,1 +1,4 @@
-{"native":{"lines":1,"functions":1},"interface":{"lines":1,"functions":1}}
+{
+  "native": { "lines": 31, "functions": 28 },
+  "interface": { "lines": 40, "functions": 34 }
+}

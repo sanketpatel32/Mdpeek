@@ -114,6 +114,9 @@ pub fn candidates(root: &Path, files: &[PathBuf], query: &str) -> Vec<PathBuf> {
     )
 }
 pub fn cleanup(dir: &Path) {
+    if dir.is_symlink() {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };

@@ -63,6 +63,9 @@ pub fn load(lang: &str, remove: bool) -> Result<Value> {
 }
 
 pub fn cleanup(dir: &Path) {
+    if dir.is_symlink() {
+        return;
+    }
     for lang in catalog().keys() {
         for ext in ["aff", "dic"] {
             let path = dir.join(format!("{lang}.{ext}"));

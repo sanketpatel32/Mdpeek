@@ -1533,6 +1533,8 @@ function actions(name) {
                   else notify("Document changed. Run the extension again.");
                 },
                 notify,
+                () => s.tabs.map((t) => t.name),
+                (text) => add(fresh(text)),
               ),
             );
           },

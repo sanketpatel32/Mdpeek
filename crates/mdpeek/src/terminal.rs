@@ -972,6 +972,13 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(25));
         }
+        let dir = tempfile::tempdir().unwrap();
+        let detached = crate::detach::Detached::start(dir.path()).unwrap();
+        assert!(crate::detach::resume(dir.path()));
+        assert!(detached.requested());
+        drop(detached);
+        assert!(!events.exited.load(Ordering::Relaxed));
+        assert!(screen(&engine).contains("mdpeek_pty_ok"));
         send(b"exit\r");
         let deadline = Instant::now() + Duration::from_secs(20);
         while !events.exited.load(Ordering::Relaxed) {

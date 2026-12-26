@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.1.0] - 2026-12-27
+
+- Review a version timeline, restore individual changes and keep section headings visible as you scroll.
+- Use Vim motions, operators and visual mode. Large files render the visible editor region and reuse unchanged preview blocks.
+- Keep settings per Space, save named print presets and check spelling with eight optional dictionary packs.
+- Run local extension commands with individual permissions. Detach the window and reopen MDpeek to reconnect to running shells.
+- Reuse the workspace search index, expire old caches and apply verified Windows installer patches when a matching base is available.
+- Added native and interface coverage comparisons, persistent light and dark screenshots and a live local model test.
+
 ## [5.0.0] - 2026-12-26
 
 - Search commands by initials. Drag tabs, pin them, preview a file with Alt+Enter in Quick Open, or open a second editor pane.

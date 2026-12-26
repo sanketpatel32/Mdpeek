@@ -255,15 +255,13 @@ try {
           });
         assert.equal(await source.inputValue(), "# WRITING\n\nNOTE NOTE NOTES");
         await command(page, "Manage text extensions");
-        await page
-          .getByLabel("Extension JSON")
-          .fill(
-            JSON.stringify({
-              name: "Read only",
-              permissions: ["read-selection"],
-              code: 'return {document:"denied"};',
-            }),
-          );
+        await page.getByLabel("Extension JSON").fill(
+          JSON.stringify({
+            name: "Read only",
+            permissions: ["read-selection"],
+            code: 'return {document:"denied"};',
+          }),
+        );
         await page.getByText("Review permissions", { exact: true }).click();
         await page.getByText("Allow and install", { exact: true }).click();
         await page.keyboard.press("Escape");
@@ -281,6 +279,13 @@ try {
           await page.getByLabel("Saved presets").inputValue(),
           "Draft",
         );
+        await page.getByLabel("Preset name").fill("Proof");
+        await page.getByLabel("Font size").fill("23");
+        await page.getByText("Save preset", { exact: true }).click();
+        await page.getByLabel("Saved presets").selectOption("Draft");
+        assert.equal(await page.getByLabel("Font size").inputValue(), "16");
+        await page.getByLabel("Saved presets").selectOption("Proof");
+        assert.equal(await page.getByLabel("Font size").inputValue(), "23");
         await page.keyboard.press("Escape");
         await command(page, "Settings");
         await page.getByLabel("Use separate settings").check();
@@ -296,6 +301,14 @@ try {
         await page.waitForFunction(
           () => document.querySelector(".cm-line")?.textContent === "# WRITING",
         );
+        await command(page, "Settings");
+        await page.getByLabel("Use separate settings").uncheck();
+        assert.equal(
+          await page.getByRole("checkbox", { name: /Vim editing/ }).isChecked(),
+          false,
+        );
+        await page.keyboard.press("Escape");
+        await source.waitFor();
       }
       await record(page);
       assert.deepEqual(issues, []);
