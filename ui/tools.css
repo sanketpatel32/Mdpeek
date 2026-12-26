@@ -465,3 +465,118 @@ main[data-terminal="Warm"] .terminal canvas {
 .link-map > div > button[aria-pressed="true"] {
   border-color: var(--accent);
 }
+.advanced {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.advanced .cm-editor {
+  height: 100%;
+  font-size: calc(14px * var(--zoom));
+  color: var(--ink);
+}
+.advanced .cm-content {
+  padding: 24px 12px;
+  caret-color: var(--ink);
+}
+.advanced .cm-gutters,
+.advanced .cm-panels {
+  background: var(--soft);
+  color: var(--ink);
+  border-color: var(--line);
+}
+.advanced .cm-cursor {
+  border-color: var(--ink);
+}
+.advanced .cm-focused {
+  outline: none;
+}
+.advanced .cm-scroller {
+  font-family: Consolas, monospace;
+  line-height: 23px;
+}
+.render-group {
+  display: contents;
+}
+.render-group:first-child > :first-child {
+  margin-top: 0;
+}
+.reader .section-title {
+  position: sticky;
+  top: 0;
+  height: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+.reader .section-title:not(:empty) {
+  height: 32px;
+  margin-bottom: -32px;
+  line-height: 32px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  padding-inline: 22px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  font-weight: 600;
+  font-size: 13px;
+}
+.reader :is(h1, h2, h3, h4, h5, h6) {
+  scroll-margin-top: 38px;
+}
+.timeline button {
+  position: relative;
+  padding-left: 32px;
+}
+.timeline button svg {
+  display: none;
+}
+.timeline button::before {
+  content: "";
+  position: absolute;
+  left: 15px;
+  width: 2px;
+  height: 100%;
+  background: var(--line);
+}
+.timeline button::after {
+  content: "";
+  position: absolute;
+  left: 11px;
+  width: 6px;
+  height: 6px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  background: var(--bg);
+}
+.timeline button:first-child::after {
+  background: var(--accent);
+}
+.timeline button:first-child::before {
+  top: 50%;
+  height: 50%;
+}
+.timeline button:last-child::before {
+  bottom: 50%;
+  height: 50%;
+}
+.timeline button:only-child::before {
+  display: none;
+}
+.changes strong {
+  font: 600 12px system-ui;
+  color: var(--muted);
+}
+.tool textarea {
+  max-width: 100%;
+  width: 100%;
+}
+.paper :is(h1, h2, h3, h4, h5, h6) {
+  color: var(--headings);
+}
+.print-preview input:is([type="number"], [type="color"]) {
+  min-width: 52px;
+  max-width: 66px;
+  height: 34px;
+  padding: 3px;
+}

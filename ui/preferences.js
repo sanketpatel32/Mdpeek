@@ -108,6 +108,9 @@ function readPreferences(text) {
     "dark_mode",
     "vim",
     "live",
+    "hideRecent",
+    "hideOutline",
+    "hideTasks",
     "hideFind",
     "hideFormat",
     "hideTerminal",
@@ -118,7 +121,7 @@ function readPreferences(text) {
     result.page_width = config.page_width;
   if (/^#[0-9a-f]{6}$/i.test(config.accent)) result.accent = config.accent;
   if (
-    ["", "en-US", "en-GB", "hi", "fr", "es", "de", "pt"].includes(
+    ["", "en-US", "en-GB", "hi", "fr", "es", "de", "pt", "it"].includes(
       config.language,
     )
   )

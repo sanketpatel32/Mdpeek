@@ -1,3 +1,5 @@
+import { loadModule } from "@farscrl/hunspell-wasm";
+import { call } from "./bridge.js";
 import { tool, button, element, review } from "./tools.js";
 
 export function dictionary(doc, prefs, store, apply) {
@@ -21,7 +23,60 @@ export function dictionary(doc, prefs, store, apply) {
     accept: ".txt",
     ariaLabel: "Local word list",
   });
-  let lexicon;
+  let lexicon, engine;
+  const code =
+    language.toLowerCase() === "en-gb" ? "en-gb" : language.split("-")[0];
+  const pack = element("div", null, { className: "tool-actions" });
+  if (["en", "en-gb", "fr", "de", "pt", "es", "it", "hi"].includes(code)) {
+    const use = button("Check with " + language, async () => {
+      use.disabled = true;
+      status.textContent = "Loading local dictionary…";
+      try {
+        const parts = await call("dictionary", { text: code });
+        const factory = await loadModule();
+        if (!modal.open) return;
+        const files = parts.map((b, i) =>
+          factory.mountBuffer(
+            Uint8Array.from(atob(b), (c) => c.charCodeAt(0)),
+            i ? "words.dic" : "words.aff",
+          ),
+        );
+        try {
+          engine?.dispose();
+          engine = factory.create(...files);
+        } finally {
+          for (const path of files) factory.unmount(path);
+        }
+        lexicon = null;
+        render();
+      } catch (e) {
+        status.textContent = e.message || "Dictionary unavailable.";
+      } finally {
+        use.disabled = false;
+      }
+    });
+    pack.append(
+      use,
+      button("Remove pack", async () => {
+        try {
+          await call("dictionary", { text: code, remove: true });
+          engine?.dispose();
+          engine = null;
+          render();
+          status.textContent = "Local language pack removed.";
+        } catch (e) {
+          status.textContent = e.message;
+        }
+      }),
+      element(
+        "small",
+        "Downloads the dictionary from " +
+          (code === "hi" ? "LibreOffice on GitHub" : "jsDelivr") +
+          " when needed. No document text is sent.",
+      ),
+    );
+  }
+  modal.addEventListener("close", () => engine?.dispose());
   function remember() {
     prefs.words ??= {};
     prefs.words[language] = Array.from(words);
@@ -31,7 +86,7 @@ export function dictionary(doc, prefs, store, apply) {
   function render() {
     results.replaceChildren();
     status.textContent = language + " · " + words.size + " personal words";
-    if (!lexicon) {
+    if (!lexicon && !engine) {
       for (const word of words)
         results.append(
           button(word + " · Remove", () => {
@@ -44,13 +99,15 @@ export function dictionary(doc, prefs, store, apply) {
     const unknown = [
       ...new Set(
         (content.match(/\p{L}[\p{L}\p{M}'’-]*/gu) || []).filter(
-          (word) => !words.has(lower(word)) && !lexicon.has(lower(word)),
+          (word) =>
+            !words.has(lower(word)) &&
+            !(engine ? engine.spell(word) : lexicon.has(lower(word))),
         ),
       ),
     ];
     status.textContent += " · " + unknown.length + " unknown words";
     const groups = new Map();
-    for (const candidate of lexicon) {
+    for (const candidate of lexicon || []) {
       const k = candidate[0] + candidate.length;
       if (!groups.has(k)) groups.set(k, []);
       groups.get(k).push(candidate);
@@ -68,9 +125,12 @@ export function dictionary(doc, prefs, store, apply) {
       const options = [word.length, word.length + 1, word.length - 1].flatMap(
         (length) => groups.get(first + length) || [],
       );
-      for (const suggestion of options
-        .filter((other) => near(lower(word), other))
-        .slice(0, 2)) {
+      const suggestions = engine
+        ? word.length < 70
+          ? engine.suggest(word)
+          : []
+        : options.filter((other) => near(lower(word), other));
+      for (const suggestion of suggestions.slice(0, 3)) {
         row.append(
           button(suggestion, () => {
             const next = content.replace(/\p{L}[\p{L}\p{M}'’-]*/gu, (value) =>
@@ -93,6 +153,8 @@ export function dictionary(doc, prefs, store, apply) {
       status.textContent = "Choose a file under 2 MiB.";
       return;
     }
+    engine?.dispose();
+    engine = null;
     lexicon = new Set(
       (await input.text())
         .split(/\r?\n/)
@@ -102,6 +164,7 @@ export function dictionary(doc, prefs, store, apply) {
     render();
   };
   modal.append(
+    pack,
     notes,
     file,
     key,

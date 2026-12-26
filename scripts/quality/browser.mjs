@@ -1,11 +1,24 @@
 // Executed only against the packaged, single-file UI on the Linux CI runner.
 import assert from "node:assert/strict";
+import istanbul from "istanbul-lib-coverage";
 import { mkdir, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { chromium } from "playwright";
 import axe from "axe-core";
 
+const coverage=istanbul.createCoverageMap({});
+async function record(page) {
+  const map = await page.evaluate(() => window.__coverage__);
+  assert.ok(map && Object.keys(map).length > 10, "Missing UI coverage");
+  coverage.merge(map);
+}
+async function command(page, label) {
+  await page.getByRole("button", { name: "Commands", exact: true }).click();
+  const input = page.getByPlaceholder("Search commands");
+  await input.fill(label);
+  await input.press("Enter");
+}
 const browser = await chromium.launch({
   args: ["--allow-file-access-from-files"],
 });
@@ -121,12 +134,55 @@ try {
           (row) => row.text === "# Writing\n\nNote note notes",
         );
       });
+      await record(page);
       await page.reload();
       await page
         .getByRole("dialog", { name: "Recover drafts" })
         .getByRole("button", { name: /Untitled/ })
         .click();
       assert.equal(await source.inputValue(), "# Writing\n\nNote note notes");
+      if (width === 1280) {
+        await command(page, "Manage text extensions");
+        await page.getByText("Review permissions", { exact: true }).click();
+        await page.getByText("Allow and install", { exact: true }).click();
+        await page.keyboard.press("Escape");
+        await source.selectText();
+        await command(page, "Extension · Uppercase selection");
+        await page
+          .getByText("Apply change", { exact: true })
+          .click({ timeout: 5000 })
+          .catch(async (err) => {
+            throw Error(
+              err.message + " " + (await page.locator("body").innerText()),
+            );
+          });
+        assert.equal(await source.inputValue(), "# WRITING\n\nNOTE NOTE NOTES");
+        await command(page, "Print preview");
+        await page.getByLabel("Preset name").fill("Draft");
+        await page.getByText("Save preset", { exact: true }).click();
+        await page.keyboard.press("Escape");
+        await command(page, "Print preview");
+        assert.equal(
+          await page.getByLabel("Saved presets").inputValue(),
+          "Draft",
+        );
+        await page.keyboard.press("Escape");
+        await command(page, "Settings");
+        await page.getByLabel("Use separate settings").check();
+        await page.getByRole("checkbox", { name: /Vim editing/ }).check();
+        await page.keyboard.press("Escape");
+        const editor = page.locator(".cm-content");
+        await editor.focus();
+        await page.keyboard.type("ggdw");
+        await page.waitForFunction(
+          () => document.querySelector(".cm-line")?.textContent === "WRITING",
+        );
+        await page.keyboard.type("u");
+        await page.waitForFunction(
+          () => document.querySelector(".cm-line")?.textContent === "# WRITING",
+        );
+      }
+      await record(page);
       assert.deepEqual(issues, []);
       assert.ok(
         before.equals(after),
@@ -137,4 +193,18 @@ try {
   }
 } finally {
   await browser.close();
+  await writeFile(
+    "quality-results/coverage.json",
+    JSON.stringify({ total: coverage.getCoverageSummary() }),
+  );
+  await writeFile(
+    "quality-results/files.json",
+    JSON.stringify(
+      Object.fromEntries(
+        coverage
+          .files()
+          .map((f) => [f, coverage.fileCoverageFor(f).toSummary()]),
+      ),
+    ),
+  );
 }

@@ -1,4 +1,5 @@
-import { searchText, changedLines } from "./editing.js";
+import { hunks } from "./hunks.js";
+import { searchText } from "./editing.js";
 export function element(tag, text, props = {}) {
   const el = document.createElement(tag);
   if (text != null) el.textContent = text;
@@ -23,22 +24,38 @@ export function tool(title) {
 }
 export function review(before, after, title, accept, apply, restore) {
   const modal = tool(title);
-  const { start, removed, added } = changedLines(before, after);
+  const groups = hunks(before, after);
   const changes = element("div", null, { className: "changes" });
   modal.append(
     element(
       "p",
-      removed.length + added.length
-        ? "Changed section from line " + (start + 1)
-        : "No changes",
+      groups.length === 0
+        ? "No changes"
+        : groups.length + " changed section" + (groups.length === 1 ? "" : "s"),
     ),
     changes,
   );
-  for (const [tag, lines] of [
-    ["del", removed],
-    ["ins", added],
-  ]) {
-    if (lines.length) changes.append(element(tag, lines.join("\n") + "\n"));
+  for (const group of groups) {
+    const { line, from, added, removed, whole } = group;
+    const bar = element("div", null, { className: "tool-actions" });
+    bar.append(
+      element(
+        "strong",
+        whole ? "Whole document · large change" : "Line " + line,
+      ),
+    );
+    if (restore && !whole)
+      bar.append(
+        button("Restore this change", () => {
+          modal.close();
+          restore(
+            before.slice(0, from) + added + before.slice(from + removed.length),
+          );
+        }),
+      );
+    changes.append(bar);
+    if (removed) changes.append(element("del", removed));
+    if (added) changes.append(element("ins", added));
   }
   const footer = element("footer");
   const ok = button(accept, () => {

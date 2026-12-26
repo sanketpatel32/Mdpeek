@@ -8,10 +8,22 @@
   "license": "MIT",
   "type": "module",
   "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.5",
+    "@farscrl/hunspell-wasm": "^1.0.1",
+    "@jitl/quickjs-wasmfile-release-sync": "^0.32.0",
+    "@lezer/common": "^1.5.7",
+    "@lezer/markdown": "^1.8.3",
     "@phosphor-icons/core": "^2.1.1",
+    "@replit/codemirror-vim": "^6.4.0",
     "@solidjs/web": "^2.0.6",
+    "diff": "^10.0.1",
     "dompurify": "^3.5.2",
     "marked": "^18.4.4",
+    "quickjs-emscripten-core": "^0.32.0",
     "solid-js": "^2.0.6"
   },
   "devDependencies": {
@@ -20,6 +32,7 @@
     "@solidjs/vite-plugin": "^3.0.1",
     "prettier": "^3.10.3",
     "vite": "^8.4.6",
+    "vite-plugin-istanbul": "^9.0.1",
     "vite-plugin-singlefile": "^2.3.4"
   }
 }

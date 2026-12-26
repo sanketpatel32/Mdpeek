@@ -10,6 +10,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      interface_only:
+        description: Run only browser and UI quality checks
+        type: boolean
+        default: false
       all_platforms:
         description: Check Windows, Linux and macOS before a release
         type: boolean
@@ -19,11 +23,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
+  group: ci-${{ inputs.interface_only }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   rust:
+    if: ${{ !inputs.interface_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -45,12 +50,12 @@ jobs:
 
       - name: Test editor logic and enforce coverage floors
         working-directory: ui
-        run: node --test --experimental-test-coverage --test-coverage-lines=95 --test-coverage-branches=80 --test-coverage-functions=95
+        run: npm ci && node --test --experimental-test-coverage --test-coverage-lines=95 --test-coverage-branches=80 --test-coverage-functions=95
 
 
       - name: Bundle the Solid interface
         working-directory: ui
-        run: npm ci && npm run build
+        run: npm run build
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -144,17 +149,19 @@ jobs:
         run: npx --yes jscpd@5.4.1 crates ui scripts --ignore '**/package-lock.json' --threshold 0 --reporters console
       - name: Bundle UI
         working-directory: ui
-        run: npm ci && npm run build
+        run: npm ci && MDPEEK_COVERAGE=1 npm run build
       - name: Check unused modules, exports and dependencies
         working-directory: ui
         run: npx --yes knip@6.58.0 --include files,exports,dependencies
       - name: Install CI browser checks
         working-directory: scripts/quality
         run: |
-          npm install --prefix . --no-save --no-audit --no-fund playwright@1.66.1 axe-core@4.14.1
+          npm install --prefix . --no-save --no-audit --no-fund playwright@1.66.1 axe-core@4.14.1 istanbul-lib-coverage@3.2.2 pngjs@7.0.0
           npx playwright install --with-deps chromium
       - name: Check keyboard, layout and accessibility
-        run: node scripts/quality/browser.mjs
+        run: |
+          node scripts/quality/browser.mjs
+          node scripts/quality/coverage.mjs interface quality-results/coverage.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:

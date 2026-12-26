@@ -48,6 +48,7 @@ pub fn run() -> Result<()> {
     let (jobs, queue) =
         std::sync::mpsc::sync_channel::<(Value, Option<PathBuf>, Option<PathBuf>)>(16);
     std::thread::spawn(move || {
+        crate::dictionaries::cleanup(&settings::config_dir().join("dictionaries"));
         crate::search_index::cleanup(&settings::config_dir().join("cache"));
         while let Ok((msg, root, path)) = queue.recv() {
             let mut worker = Desktop::default();
@@ -218,6 +219,7 @@ pub fn run() -> Result<()> {
                     msg["op"].as_str(),
                     Some(
                         "files"
+                            | "dictionary"
                             | "search"
                             | "inbox"
                             | "backlinks"
@@ -671,6 +673,7 @@ impl Desktop {
                 self.files.extend(files.iter().cloned());
                 return Ok(json!(files));
             }
+            "dictionary" => return crate::dictionaries::load(text, m["remove"] == true),
             "search" => {
                 let hits = workspace::search_files(&root.context("No folder")?, text, 200);
                 return Ok(self.search_results(hits));
@@ -867,6 +870,17 @@ impl Desktop {
                             Some("Compact") => "body{font-size:13px;line-height:1.35}",
                             _ => "",
                         };
+                        let mut theme = theme.to_owned();
+                        if let Some(px) = m["fontSize"].as_u64().filter(|v| (10..=32).contains(v)) {
+                            theme.push_str(&format!("body{{font-size:{px}px}}"));
+                        }
+                        if let Some(color) = m["headingColor"]
+                            .as_str()
+                            .and_then(|s| s.strip_prefix('#'))
+                            .filter(|s| s.len() == 6 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+                        {
+                            theme.push_str(&format!("h1,h2,h3,h4,h5,h6{{color:#{color}}}"));
+                        }
                         let breaks = if m["pageBreaks"] == true {
                             "h1:not(:first-child){break-before:page}"
                         } else {

@@ -1,3 +1,5 @@
+import { manageExtensions, runExtension } from "./extensions.js";
+import { Advanced } from "./advanced.jsx";
 import { dictionary } from "./dictionary.js";
 import { decision, ask } from "./dialogs.js";
 import { editTable } from "./table-editor.js";
@@ -5,7 +7,6 @@ import { LiveSource } from "./live.jsx";
 import { connections, attachments } from "./connections.js";
 import { printPreview } from "./publishing.js";
 import {
-  manageExtensions,
   assist,
   arrangeBlocks,
   htmlMarkdown,
@@ -197,8 +198,77 @@ try {
     JSON.parse(localStorage.getItem("mdpeek.preferences") || "{}"),
   );
 } catch {}
+const localKeys = [
+  "goal",
+  "vim",
+  "live",
+  "spell",
+  "language",
+  "accent",
+  "lightTheme",
+  "darkTheme",
+  "hideFind",
+  "hideTerminal",
+  "hideFormat",
+  "hideRecent",
+  "hideOutline",
+  "hideTasks",
+];
+const editorKeysForSpace = [
+  "editor_word_wrap",
+  "editor_line_numbers",
+  "typewriter_mode",
+  "page_width",
+];
+let defaults;
+function snapshot() {
+  return {
+    view: Object.fromEntries(localKeys.map((k) => [k, prefs[k]])),
+    editor: Object.fromEntries(
+      editorKeysForSpace.map((k) => [k, s.settings[k]]),
+    ),
+    dark: s.dark_mode,
+  };
+}
+function scoped() {
+  return (
+    Object.hasOwn(prefs.spaces, s.space.name) &&
+    prefs.spaces[s.space.name]?.options
+  );
+}
+function switchPreferences() {
+  const active = scoped() || defaults;
+  for (const k of localKeys) prefs[k] = active.view[k];
+  s.settings = { ...s.settings, ...active.editor };
+  s.dark_mode = active.dark;
+}
+function scopePreferences(enable) {
+  const key = s.space.name;
+  if (enable) defaults = snapshot();
+  Object.defineProperty(prefs.spaces, key, {
+    configurable: true,
+    writable: true,
+    enumerable: true,
+    value: {
+      ...prefs.spaces[key],
+      options: enable ? snapshot() : null,
+      width: "",
+    },
+  });
+  switchPreferences();
+  storePrefs();
+  update(true);
+}
+function saveSettings() {
+  storePrefs();
+  if (window.ipc)
+    call("settings", { settings: { ...s.settings, ...defaults.editor } });
+}
 function applyPrefs({ dark_mode, spell, accent, ...settings }) {
   for (const key of [
+    "hideRecent",
+    "hideOutline",
+    "hideTasks",
     "hideFormat",
     "hideFind",
     "hideTerminal",
@@ -214,18 +284,23 @@ function applyPrefs({ dark_mode, spell, accent, ...settings }) {
       delete settings[key];
     }
   }
-  if (!prefs.vim) setNormal(false);
+
   if (dark_mode != null) s.dark_mode = dark_mode;
   if (spell != null) prefs.spell = spell;
   if (accent != null) prefs.accent = accent;
   s.settings = { ...s.settings, ...settings };
   storePrefs();
   update(true);
-  if (window.ipc) call("settings", { settings: s.settings });
+  saveSettings();
 }
 function storePrefs() {
   try {
-    localStorage.setItem("mdpeek.preferences", JSON.stringify(prefs));
+    if (scoped()) prefs.spaces[s.space.name].options = snapshot();
+    else defaults = snapshot();
+    localStorage.setItem(
+      "mdpeek.preferences",
+      JSON.stringify({ ...prefs, ...defaults?.view }),
+    );
   } catch {
     notify("Local preferences could not be saved.");
   }
@@ -511,7 +586,7 @@ function update(persist = false) {
         recent_paths: s.recent_paths,
         recent_folders: s.recent_folders,
         pinned_paths: s.pinned_paths,
-        dark_mode: s.dark_mode,
+        dark_mode: scoped() ? defaults.dark : s.dark_mode,
       },
     });
   }
@@ -539,6 +614,7 @@ function add(data) {
     {
       zoom: 1,
       saved: data.text,
+      large: data.text?.length >= 100000,
       pinned: !!data.path && prefs.tabPins?.includes(data.path),
       marks: {},
       ...data,
@@ -742,6 +818,7 @@ async function changeSpace(space) {
   });
   s.other_spaces = [s.space, ...s.other_spaces.filter((x) => x !== space)];
   s.space = space;
+  switchPreferences();
   s.side = null;
   const existing = parked.get(space);
   if (existing) {
@@ -817,6 +894,9 @@ async function recover(startup = false) {
 async function start() {
   update();
   if (!window.ipc) {
+    defaults = snapshot();
+    switchPreferences();
+    update();
     ready = true;
     await recover(true);
     return;
@@ -842,6 +922,8 @@ async function start() {
     templates,
     updates,
   });
+  defaults = snapshot();
+  switchPreferences();
   await loadSpace();
   ready = true;
   update();
@@ -941,9 +1023,11 @@ function zoom(delta) {
   update();
 }
 function config(key, value) {
+  if (key === "page_width" && prefs.spaces[s.space.name]?.width)
+    prefs.spaces[s.space.name].width = "";
   s.settings = { ...s.settings, [key]: value };
   update();
-  if (window.ipc) call("settings", { settings: s.settings });
+  saveSettings();
 }
 function panel() {
   s.space.sidebar_visible = !s.space.sidebar_visible;
@@ -1044,6 +1128,7 @@ async function personalizeSpace() {
     bar,
     button("Save layout", () => {
       prefs.spaces[name] = {
+        ...saved,
         icon: emoji.value.trim(),
         color: color.value,
         width: width.value,
@@ -1448,7 +1533,23 @@ function actions(name) {
       ...(prefs.extensions || []).map((ext) =>
         run(
           "Extension · " + ext.name,
-          () => insert(ext.before, ext.after),
+          () => {
+            if (!ext.code) return insert(ext.before, ext.after);
+            const original = d.text;
+            selectionAction((selected, replace) =>
+              runExtension(
+                ext,
+                original,
+                selected,
+                replace,
+                (next) => {
+                  if (current() === d && d.text === original) edit(next);
+                  else notify("Document changed. Run the extension again.");
+                },
+                notify,
+              ),
+            );
+          },
           Code,
         ),
       ),
@@ -1669,7 +1770,7 @@ function actions(name) {
                       );
                     },
                     History,
-                    "Compare",
+                    index === 0 ? "Latest" : "Compare",
                   ),
                 );
               }),
@@ -1801,58 +1902,8 @@ function blockEditor() {
     else notify("Document changed. Review the order again.");
   });
 }
-const [normal, setNormal] = createSignal(false);
-function vim(e) {
-  if (!prefs.vim || e.ctrlKey || e.altKey || e.metaKey) return false;
-  if (e.key === "Escape" && !normal()) {
-    setNormal(true);
-    e.preventDefault();
-    return true;
-  }
-  if (!normal() || e.key === "Escape" || e.key === "Tab") return false;
-  e.preventDefault();
-  const el = e.target,
-    text = el.value,
-    pos = el.selectionStart;
-  const begin = pos ? text.lastIndexOf("\n", pos - 1) + 1 : 0,
-    end = text.indexOf("\n", pos) < 0 ? text.length : text.indexOf("\n", pos);
-  let cursor = pos;
-  if (e.key === "i" || e.key === "a") {
-    setNormal(false);
-    if (e.key === "a") cursor = Math.min(end, pos + 1);
-  }
-  if (e.key === "h") cursor = Math.max(begin, pos - 1);
-  if (e.key === "l") cursor = Math.min(end, pos + 1);
-  if (e.key === "0") cursor = begin;
-  if (e.key === "$") cursor = end;
-  if (e.key === "G") cursor = text.length;
-  if (e.key === "j" && end < text.length) {
-    const next = text.indexOf("\n", end + 1);
-    cursor = Math.min(end + 1 + pos - begin, next < 0 ? text.length : next);
-  }
-  if (e.key === "k" && begin)
-    cursor = Math.min(
-      begin - 1,
-      (begin < 2 ? 0 : text.lastIndexOf("\n", begin - 2) + 1) + pos - begin,
-    );
-  if (e.key === "x" && pos < end) {
-    el.setRangeText(
-      "",
-      pos,
-      pos + String.fromCodePoint(text.codePointAt(pos)).length,
-      "start",
-    );
-    edit(el.value);
-  }
-  if (e.key === "/") find();
-  if (/[\uDC00-\uDFFF]/.test(el.value[cursor] || ""))
-    cursor += cursor > pos ? 1 : -1;
-  el.setSelectionRange(cursor, cursor);
-  showPosition(el);
-  return true;
-}
 function editorKeys(e) {
-  if (e.isComposing || vim(e)) return;
+  if (e.isComposing) return;
   const el = e.target,
     start = el.selectionStart;
   if (start !== el.selectionEnd || current().kind !== "Markdown") return;
@@ -1918,6 +1969,7 @@ function App() {
     Math.max(1, state().tabs?.length || 1);
 
   const source = createMemo(() => doc()?.text || "");
+  const advanced = () => state().settings && (prefs.vim || doc()?.large);
   const lines = createMemo(() => outline(source()));
   const activeHeading = createMemo(() =>
     lines()
@@ -2251,7 +2303,7 @@ function App() {
               {icon(Search)} Find a file <kbd>Ctrl P</kbd>
             </button>
             <div class="tree">
-              <Show when={state().recent_folders?.length}>
+              <Show when={state().recent_folders?.length && !prefs.hideRecent}>
                 <details>
                   <summary>Recent folders</summary>
                   <For each={state().recent_folders}>
@@ -2268,7 +2320,7 @@ function App() {
                   </For>
                 </details>
               </Show>
-              <Show when={state().recent_paths.length}>
+              <Show when={state().recent_paths.length && !prefs.hideRecent}>
                 <details>
                   <summary>Recent files</summary>
                   <For each={state().recent_paths.slice(0, 10)}>{row}</For>
@@ -2303,7 +2355,12 @@ function App() {
               </Show>
             </div>
             <Show when={doc()?.kind === "Markdown"}>
-              <For each={["Outline", "Tasks"]}>
+              <For
+                each={
+                  state().settings &&
+                  ["Outline", "Tasks"].filter((k) => !prefs["hide" + k])
+                }
+              >
                 {(label) => (
                   <details class="outline">
                     <summary>{label}</summary>
@@ -2448,109 +2505,138 @@ function App() {
                       doc()?.mode === "Split" ? "0 0 var(--split,50%)" : "1",
                   }}
                 >
-                  <Show when={state().settings.editor_line_numbers}>
-                    <pre class="numbers">
-                      {doc()
-                        ?.text?.split("\n")
-                        .map((_, i) => i + 1)
-                        .join("\n")}
-                    </pre>
-                  </Show>
-                  <Show
-                    when={
-                      state().settings &&
-                      prefs.live &&
-                      doc()?.kind === "Markdown" &&
-                      source().length < 100000
-                    }
-                  >
-                    <LiveSource
+                  <Show when={advanced()}>
+                    <Advanced
+                      doc={doc()}
                       text={source()}
                       wrap={state().settings.editor_word_wrap}
+                      numbers={state().settings.editor_line_numbers}
+                      vim={state().settings && prefs.vim}
+                      live={state().settings && prefs.live}
+                      spell={state().settings && prefs.spell}
+                      lang={
+                        (state().settings && prefs.language) ||
+                        navigator.language
+                      }
+                      register={(el) => (editor = el)}
+                      edit={edit}
+                      save={save}
+                      position={setPosition}
                     />
                   </Show>
-                  <textarea
-                    ref={editor}
-                    lang={
-                      (state().settings && prefs.language) || navigator.language
-                    }
-                    aria-label="Source"
-                    placeholder={
-                      doc()?.kind === "Markdown" ? "Start writing…" : undefined
-                    }
-                    spellcheck={
-                      state().tabs &&
-                      prefs.spell &&
-                      ["Markdown", "PlainText"].includes(doc()?.kind)
-                    }
-                    onSelect={(e) => showPosition(e.currentTarget)}
+                  <Show when={!advanced()}>
+                    <Show when={state().settings.editor_line_numbers}>
+                      <pre class="numbers">
+                        {doc()
+                          ?.text?.split("\n")
+                          .map((_, i) => i + 1)
+                          .join("\n")}
+                      </pre>
+                    </Show>
+                    <Show
+                      when={
+                        state().settings &&
+                        prefs.live &&
+                        doc()?.kind === "Markdown" &&
+                        source().length < 100000
+                      }
+                    >
+                      <LiveSource
+                        text={source()}
+                        wrap={state().settings.editor_word_wrap}
+                      />
+                    </Show>
+                    <textarea
+                      ref={editor}
+                      lang={
+                        (state().settings && prefs.language) ||
+                        navigator.language
+                      }
+                      aria-label="Source"
+                      placeholder={
+                        doc()?.kind === "Markdown"
+                          ? "Start writing…"
+                          : undefined
+                      }
+                      spellcheck={
+                        state().tabs &&
+                        prefs.spell &&
+                        ["Markdown", "PlainText"].includes(doc()?.kind)
+                      }
+                      onSelect={(e) => showPosition(e.currentTarget)}
 
-                    onClick={(e) => showPosition(e.currentTarget)}
-                    onDragOver={(e) => {
-                      if (
-                        doc()?.kind === "Markdown" &&
-                        e.dataTransfer.types.includes("Files")
-                      )
-                        e.preventDefault();
-                    }}
-                    onDrop={(e) => {
-                      if (
-                        doc()?.kind === "Markdown" &&
-                        e.dataTransfer.files.length
-                      ) {
-                        e.preventDefault();
-                        imageInput(e.dataTransfer.files[0]);
-                      }
-                    }}
-                    onPaste={(e) => {
-                      if (doc()?.kind !== "Markdown") return;
-                      if (e.clipboardData.files[0]?.type.startsWith("image/")) {
-                        e.preventDefault();
-                        imageInput(e.clipboardData.files[0]);
-                        return;
-                      }
-                      const el = e.currentTarget,
-                        converted =
-                          pasteMarkdown(
-                            e.clipboardData.getData("text/plain"),
-                            el.value.slice(el.selectionStart, el.selectionEnd),
-                          ) ||
-                          htmlMarkdown(e.clipboardData.getData("text/html"));
-                      if (converted) {
-                        e.preventDefault();
-                        el.setRangeText(
-                          converted,
-                          el.selectionStart,
-                          el.selectionEnd,
-                          "end",
-                        );
-                        edit(el.value);
-                      }
-                    }}
-                    wrap={state().settings.editor_word_wrap ? "soft" : "off"}
-                    value={doc()?.text ?? ""}
-                    onKeyDown={editorKeys}
-                    onInput={(e) => edit(e.currentTarget.value)}
-                    onScroll={(e) => {
-                      for (const layer of e.target.parentElement.querySelectorAll(
-                        "pre",
-                      )) {
-                        layer.scrollTop = e.target.scrollTop;
-                        if (layer.classList.contains("live-source"))
-                          layer.scrollLeft = e.target.scrollLeft;
-                      }
-                    }}
-                    onKeyUp={(e) => {
-                      showPosition(e.currentTarget);
-                      if (s.settings.typewriter_mode && e.key === "Enter")
-                        e.target.scrollTop =
-                          e.target.value
-                            .slice(0, e.target.selectionStart)
-                            .split("\n").length *
-                            23 -
-                          e.target.clientHeight / 2;
-                    }}
-                  />
+                      onClick={(e) => showPosition(e.currentTarget)}
+                      onDragOver={(e) => {
+                        if (
+                          doc()?.kind === "Markdown" &&
+                          e.dataTransfer.types.includes("Files")
+                        )
+                          e.preventDefault();
+                      }}
+                      onDrop={(e) => {
+                        if (
+                          doc()?.kind === "Markdown" &&
+                          e.dataTransfer.files.length
+                        ) {
+                          e.preventDefault();
+                          imageInput(e.dataTransfer.files[0]);
+                        }
+                      }}
+                      onPaste={(e) => {
+                        if (doc()?.kind !== "Markdown") return;
+                        if (
+                          e.clipboardData.files[0]?.type.startsWith("image/")
+                        ) {
+                          e.preventDefault();
+                          imageInput(e.clipboardData.files[0]);
+                          return;
+                        }
+                        const el = e.currentTarget,
+                          converted =
+                            pasteMarkdown(
+                              e.clipboardData.getData("text/plain"),
+                              el.value.slice(
+                                el.selectionStart,
+                                el.selectionEnd,
+                              ),
+                            ) ||
+                            htmlMarkdown(e.clipboardData.getData("text/html"));
+                        if (converted) {
+                          e.preventDefault();
+                          el.setRangeText(
+                            converted,
+                            el.selectionStart,
+                            el.selectionEnd,
+                            "end",
+                          );
+                          edit(el.value);
+                        }
+                      }}
+                      wrap={state().settings.editor_word_wrap ? "soft" : "off"}
+                      value={doc()?.text ?? ""}
+                      onKeyDown={editorKeys}
+                      onInput={(e) => edit(e.currentTarget.value)}
+                      onScroll={(e) => {
+                        for (const layer of e.target.parentElement.querySelectorAll(
+                          "pre",
+                        )) {
+                          layer.scrollTop = e.target.scrollTop;
+                          if (layer.classList.contains("live-source"))
+                            layer.scrollLeft = e.target.scrollLeft;
+                        }
+                      }}
+                      onKeyUp={(e) => {
+                        showPosition(e.currentTarget);
+                        if (s.settings.typewriter_mode && e.key === "Enter")
+                          e.target.scrollTop =
+                            e.target.value
+                              .slice(0, e.target.selectionStart)
+                              .split("\n").length *
+                              23 -
+                            e.target.clientHeight / 2;
+                      }}
+                    />
+                  </Show>
                 </div>
               </Show>
               <Show when={doc()?.mode === "Split"}>
@@ -2576,7 +2662,9 @@ function App() {
                 <div
                   class="reader"
                   onScroll={(e) => {
-                    if (doc()?.mode !== "Preview") return;
+                    const sticky =
+                      e.currentTarget.querySelector(".section-title");
+                    if (!sticky) return;
                     const blocks =
                       e.currentTarget.querySelectorAll("h1,h2,h3,h4,h5,h6");
                     const headings = lines().filter((item) => !item.task);
@@ -2587,9 +2675,15 @@ function App() {
                       blocks[i + 1].getBoundingClientRect().top <= top + 45
                     )
                       i++;
-                    if (headings[i]) setPosition(headings[i].line + 1 + ":1");
+                    sticky.textContent =
+                      blocks[i]?.getBoundingClientRect().bottom < top + 20
+                        ? blocks[i].textContent
+                        : "";
+                    if (doc()?.mode === "Preview" && headings[i])
+                      setPosition(headings[i].line + 1 + ":1");
                   }}
                 >
+                  <div class="section-title" aria-hidden="true" />
                   {doc()?.kind === "Markdown" ? (
                     <Preview
                       text={doc()?.text || ""}
@@ -2658,12 +2752,24 @@ function App() {
               <button onClick={() => openTerminalTools(s.activeTerm)}>
                 Terminal tools
               </button>
-              <button title="Keep this window and its live shells running. Launch MDpeek without a file to reconnect." onClick={async()=>{
-                if(await decision("Leave terminals running?", "The window will hide. Launch MDpeek without a file to resume your shells and scrollback. Quit ends them.", [["detach","Detach"]])==="detach") {
-                  remember();update(true);
-                  call("detach").catch(e=>notify(e.message));
-                }
-              }}>Detach</button>
+              <button
+                title="Keep this window and its live shells running. Launch MDpeek without a file to reconnect."
+                onClick={async () => {
+                  if (
+                    (await decision(
+                      "Leave terminals running?",
+                      "The window will hide. Launch MDpeek without a file to resume your shells and scrollback. Quit ends them.",
+                      [["detach", "Detach"]],
+                    )) === "detach"
+                  ) {
+                    remember();
+                    update(true);
+                    call("detach").catch((e) => notify(e.message));
+                  }
+                }}
+              >
+                Detach
+              </button>
               <For each={state().terms}>
                 {(id) => (
                   <button
@@ -2746,16 +2852,6 @@ function App() {
           </button>
           <div class="grow" />
           <Show when={doc()?.text != null}>
-            <Show when={state().settings && prefs.vim}>
-              <button
-                onClick={() => {
-                  setNormal(!normal());
-                  activeEditor()?.focus();
-                }}
-              >
-                {normal() ? "Normal" : "Insert"}
-              </button>
-            </Show>
             <button title="Go to line (Ctrl G)" onClick={goToLine}>
               {position()}
             </button>
@@ -2826,6 +2922,22 @@ function App() {
               />
             </div>
             <div class="preferences">
+              <h3>Space</h3>
+              <label>
+                <div>
+                  Use separate settings for {state().space.name}
+                  <small>
+                    Keep this Space’s theme, editor, spelling, goal, toolbar and
+                    sidebar independent. Turn off to restore shared settings.
+                  </small>
+                </div>
+                <input
+                  type="checkbox"
+                  aria-label="Use separate settings"
+                  checked={state().settings && !!scoped()}
+                  onChange={(e) => scopePreferences(e.currentTarget.checked)}
+                />
+              </label>
               <h3>Appearance</h3>
               <button onClick={themeEditor}>Customize theme</button>
               <label>
@@ -2848,6 +2960,7 @@ function App() {
                   value={state().dark_mode ? "dark" : "light"}
                   onChange={(e) => {
                     s.dark_mode = e.currentTarget.value === "dark";
+                    storePrefs();
                     update(true);
                   }}
                 >
@@ -2870,10 +2983,7 @@ function App() {
               <label>
                 <div>
                   Live formatting
-                  <small>
-                    Style Markdown as you type in notes under 100,000
-                    characters.
-                  </small>
+                  <small>Style Markdown as you type.</small>
                 </div>
                 <input
                   type="checkbox"
@@ -2903,13 +3013,14 @@ function App() {
                   <option value="es">Español</option>
                   <option value="de">Deutsch</option>
                   <option value="pt">Português</option>
+                  <option value="it">Italiano</option>
                 </select>
               </label>
               <label>
                 <div>
-                  Vim navigation
+                  Vim editing
                   <small>
-                    Esc for normal mode, h j k l to move, i to type.
+                    Use motions, operators, visual mode and :w to save.
                   </small>
                 </div>
                 <input
@@ -2917,7 +3028,7 @@ function App() {
                   checked={state().settings && !!prefs.vim}
                   onChange={(e) => {
                     prefs.vim = e.currentTarget.checked;
-                    setNormal(false);
+
                     storePrefs();
                     update();
                   }}
@@ -2952,6 +3063,27 @@ function App() {
                 label="Typewriter mode"
                 detail="Center the current line when you press Enter."
               />
+              <h3>Sidebar</h3>
+              <For
+                each={[
+                  ["Recent folders and files", "hideRecent"],
+                  ["Outline", "hideOutline"],
+                  ["Tasks", "hideTasks"],
+                ]}
+              >
+                {([name, key]) => (
+                  <label>
+                    {name}
+                    <input
+                      type="checkbox"
+                      checked={state().settings && !prefs[key]}
+                      onChange={(e) =>
+                        applyPrefs({ [key]: !e.currentTarget.checked })
+                      }
+                    />
+                  </label>
+                )}
+              </For>
               <h3>Toolbar</h3>
               <For
                 each={[
@@ -3088,6 +3220,7 @@ function App() {
             <kbd>Esc</kbd>
           </div>
           <section
+            class={menu() === "Version history" ? "timeline" : ""}
             hidden={menu() === "Settings"}
             onKeyDown={(e) => {
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -3206,6 +3339,7 @@ window.addEventListener("keydown", (e) => {
     cb: () => (e.target === activeEditor() ? insert("**", "**") : panel()),
     csl: () => {
       s.dark_mode = !s.dark_mode;
+      storePrefs();
       update(true);
     },
     cat: () => {

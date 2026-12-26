@@ -7,6 +7,7 @@ mod completion;
 mod desktop;
 mod detach;
 mod dialogs;
+mod dictionaries;
 mod document;
 mod drawing;
 mod drawing_agent;

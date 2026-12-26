@@ -1,3 +1,4 @@
+import { segments } from "./segments.js";
 import { pdfNavigator } from "./viewer-tools.js";
 import { columnLabel, sortOrder } from "./sheet.js";
 import { createSignal, createEffect, For, onCleanup } from "solid-js";
@@ -6,9 +7,9 @@ import DOMPurify from "dompurify";
 import { surface } from "./gpu";
 import { call } from "./bridge";
 
-export function preview(text) {
+export function preview(text, first = true) {
   const source = text
-    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "")
+    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, (match) => (first ? "" : match))
     .replace(
       /\[\[([^\]\n]+)\]\]/g,
       (_, v) =>
@@ -79,7 +80,10 @@ function diagram(host, data) {
   host.replaceWith(svg);
 }
 export function Preview(p) {
-  let el, timer;
+  let el,
+    timer,
+    previous,
+    groups = [];
   onCleanup(() => clearTimeout(timer));
   createEffect(
     () => [p.text, p.path],
@@ -94,37 +98,46 @@ export function Preview(p) {
   );
   function render(text, path) {
     const host = el;
-    const template = document.createElement("template");
-    template.innerHTML = preview(text);
-    const before = Array.from(host.childNodes),
-      after = Array.from(template.content.childNodes);
-    let first = 0,
+    const next = segments(text, previous);
+    const prior = previous?.path === path ? previous.blocks : [];
+    const common = Math.min(prior.length, next.blocks.length);
+    let start = 0,
       tail = 0;
+    while (start < common && prior[start] === next.blocks[start]) start++;
     while (
-      first < Math.min(before.length, after.length) &&
-      before[first].isEqualNode(after[first])
-    )
-      first++;
-    while (
-      tail < Math.min(before.length, after.length) - first &&
-      before.at(-1 - tail).isEqualNode(after.at(-1 - tail))
+      tail < common - start &&
+      prior.at(-tail - 1) === next.blocks.at(-tail - 1)
     )
       tail++;
-    const marker = before[before.length - tail] || null;
-    for (const node of before.slice(first, before.length - tail)) node.remove();
-    for (const node of after.slice(first, after.length - tail))
-      host.insertBefore(node, marker);
-    for (const block of host.querySelectorAll("pre > code.language-mermaid")) {
+    // Keep unchanged groups (including rendered math, diagrams and local images).
+    const stop = groups.length - tail;
+    const marker = groups[stop]?.[0] || null;
+    for (const group of groups.slice(start, stop))
+      for (const n of group) n.remove();
+    const fresh = document.createDocumentFragment();
+    const added = next.blocks
+      .slice(start, next.blocks.length - tail)
+      .map((part, i) => {
+        const group = document.createElement("div");
+        group.className = "render-group";
+        group.innerHTML = preview(part, start + i === 0);
+        fresh.append(group);
+        return [group];
+      });
+    groups = [...groups.slice(0, start), ...added, ...groups.slice(stop)];
+    previous = { ...next, path };
+    host.parentElement.querySelector(".section-title").textContent = "";
+    for (const block of fresh.querySelectorAll("pre > code.language-mermaid")) {
       call("mermaid", { text: block.textContent }).then((data) =>
         diagram(block.parentElement, data),
       );
     }
-    for (const b of host.querySelectorAll("blockquote p:first-child")) {
+    for (const b of fresh.querySelectorAll("blockquote p:first-child")) {
       if (/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i.test(b.textContent))
         b.parentElement.classList.add("callout");
     }
     if (text.includes("$") && window.ipc) {
-      const walk = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+      const walk = document.createTreeWalker(fresh, NodeFilter.SHOW_TEXT);
       const nodes = [];
       while (walk.nextNode())
         if (
@@ -140,6 +153,7 @@ export function Preview(p) {
           ).then((parts) => (node.data = parts.join("")));
       }
     }
+    host.insertBefore(fresh, marker);
     const tasks = p.tasks;
     host.querySelectorAll("input").forEach((box, i) => {
       box.type = "checkbox";
@@ -149,9 +163,10 @@ export function Preview(p) {
         else box.checked = !box.checked;
       };
     });
-    for (const img of host.querySelectorAll("img")) {
+    for (const img of host.querySelectorAll("img:not([data-loaded])")) {
       const src = img.getAttribute("src");
       if (!src || src.startsWith("data:")) continue;
+      img.dataset.loaded = "true";
       img.removeAttribute("src");
       if (path && !/^\w+:/.test(src))
         call("relative", {
