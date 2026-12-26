@@ -100,12 +100,11 @@ header,
   border-bottom: 1px solid var(--line);
 }
 header {
-  background: #e7e9ed;
-  height: 41px;
+  background: #eef0f3;
+  height: 42px;
   user-select: none;
   padding: 0 0 0 5px;
-  border: 0;
-  gap: 2px;
+  gap: 4px;
 }
 .dark header {
   background: #17181a;
@@ -115,34 +114,43 @@ header .grow {
 }
 .tabs {
   min-width: 0;
-  height: 100%;
-  padding-top: 5px;
+  height: 31px;
+  gap: 2px;
   align-items: stretch;
   flex: 0 1 auto;
   overflow: clip;
+  overflow-clip-margin: 3px;
 }
 .tab {
   position: relative;
   min-width: 0;
   max-width: 260px;
   flex: 0 1 auto;
-  container-type: normal;
-  color: var(--ink);
+  color: var(--muted);
   font-size: 13px;
+  border-radius: 7px;
 }
 .tab:has([aria-selected="true"]) {
+  color: var(--ink);
   background: var(--bg);
-  border-radius: 9px 9px 0 0;
+  box-shadow:
+    0 1px 3px #0002,
+    0 0 0 1px #0001;
+  font-weight: 600;
+}
+.dark .tab:has([aria-selected="true"]) {
+  background: var(--hover);
+  box-shadow: 0 0 0 1px var(--line);
 }
 .tab:not(:has([aria-selected="true"]))
   + .tab:not(:has([aria-selected="true"])):before {
   content: "";
-  height: 20px;
-  border-left: 1px solid var(--muted);
-  opacity: 0.4;
+  height: 16px;
+  border-inline-start: 1px solid var(--muted);
+  opacity: 0.25;
 }
 .tab button:first-child {
-  padding: 0 2px 0 9px;
+  padding-inline: 10px 8px;
   flex: 1 1 auto;
   overflow: hidden;
   gap: 6px;
@@ -151,10 +159,11 @@ header .grow {
   width: 24px;
   height: 24px;
   padding: 4px;
-  margin-right: 5px;
+  margin-inline-end: 4px;
   color: var(--muted);
 }
-.tab i {
+.tab i,
+.unsaved {
   height: 6px;
   width: 6px;
   flex: none;
@@ -163,6 +172,12 @@ header .grow {
 }
 .tab span {
   min-width: 0;
+}
+.tabs.dense {
+  flex: 1;
+}
+.tabs.dense + button + .grow {
+  flex: none;
 }
 .tabs.dense .tab {
   flex: 1 1 0;
@@ -185,7 +200,10 @@ header .grow {
   display: block;
 }
 @media (hover: hover) and (pointer: fine) {
-  .tabs.dense .tab:not(:has([aria-selected="true"])):hover button + button {
+  .tabs.dense:not(.tiny)
+    .tab:not(:has([aria-selected="true"])):hover
+    button
+    + button {
     display: flex;
     position: absolute;
     right: 0;
@@ -266,8 +284,9 @@ header .grow {
   cursor: nwse-resize;
 }
 .docbar {
-  height: 48px;
-  padding: 6px 12px;
+  height: 44px;
+  padding: 5px 8px;
+  color: var(--muted);
   container-type: inline-size;
 }
 .crumb {
@@ -280,10 +299,11 @@ header .grow {
   unicode-bidi: plaintext;
 }
 .modes {
-  background: var(--hover);
+  background: var(--soft);
+  border: 1px solid var(--line);
   padding: 3px;
   border-radius: 7px;
-  margin-right: 9px;
+  margin-inline: 5px;
 }
 .modes button {
   height: 26px;
@@ -292,6 +312,8 @@ header .grow {
 }
 .modes button[aria-pressed="true"] {
   background: var(--bg);
+  box-shadow: 0 1px 3px #0002;
+  font-weight: 600;
 }
 @container (max-width:620px) {
   .modes svg,
@@ -317,17 +339,21 @@ header .grow {
   }
 }
 .status {
-  height: 28px;
+  height: 30px;
   flex: none;
   background: var(--soft);
   border-top: 1px solid var(--line);
-  gap: 14px;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
   color: var(--muted);
   padding: 0 10px;
 }
 .status button {
   font-size: 12px;
-  height: 23px;
+  height: 24px;
+}
+.status button:disabled {
+  opacity: 1;
 }
 .exit-focus {
   position: absolute;
@@ -343,13 +369,9 @@ header .grow {
   width: min(490px, 94vw);
   padding: 22px;
 }
-.decision h2,
-.chooser h2 {
+.decision h2 {
   font-size: 19px;
   margin: 0 0 15px;
-}
-.chooser h2 {
-  margin: 18px;
 }
 .decision p {
   line-height: 1.6;
@@ -451,25 +473,38 @@ h4 {
   padding: 24px;
 }
 .welcome > div {
-  width: min(360px, 85vw);
-  padding-bottom: 10vh;
+  width: min(360px, 100%);
+  min-width: 0;
+  padding-bottom: 6vh;
 }
 .brand {
-  color: var(--accent);
+  margin: 0 0 22px;
+  justify-content: center;
+  letter-spacing: -0.02em;
+  font-size: 26px;
   font-weight: 600;
-  gap: 9px;
-  font-size: 18px;
+  gap: 10px;
 }
-.welcome h1 {
-  font-size: 27px;
-  letter-spacing: -0.7px;
-  font-weight: 600;
-  margin: 15px 0 20px 5px;
+.brand svg {
+  color: var(--accent);
+}
+.start-actions {
+  background: var(--soft);
+  border: 1px solid var(--line);
+  padding: 5px;
+  border-radius: 11px;
+}
+.start-actions button {
+  padding-inline: 12px;
+  gap: 12px;
 }
 .welcome button {
   height: 39px;
 }
-.welcome button svg,
+.start-actions button svg {
+  color: var(--accent);
+}
+.welcome .file-row svg,
 aside svg,
 dialog svg {
   color: var(--muted);
@@ -532,6 +567,10 @@ pre {
 code {
   padding: 2px 4px;
 }
+.editor textarea::placeholder {
+  color: var(--muted);
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
 .editor textarea,
 .numbers {
   resize: none;
@@ -589,6 +628,11 @@ th {
   border: 1px solid var(--line);
   padding: 6px 12px;
   white-space: pre;
+}
+.media .bar button {
+  min-width: 30px;
+  justify-content: center;
+  font-size: 13px;
 }
 .media .bar,
 .bottom .bar {
@@ -655,7 +699,7 @@ dialog::backdrop {
   padding: 9px 14px;
   gap: 10px;
 }
-.chooser input {
+.chooser .bar input {
   height: 32px;
   flex: 1;
   outline: none;
@@ -818,60 +862,116 @@ svg.art {
   }
 }
 dialog:has(.chooser[data-settings="true"]) {
-  width: min(690px, 94vw);
+  inset: 0;
+  margin: auto;
+  width: min(490px, 94vw);
+  max-height: 94dvh;
 }
 .chooser[data-settings="true"] {
-  display: grid;
-  grid-template-columns: 164px minmax(0, 1fr);
-}
-.chooser[data-settings="true"] .bar {
-  grid-column: 1/-1;
-  padding: 4px 14px;
-}
-.chooser[data-settings="true"] section {
-  min-height: 310px;
-  padding: 12px;
-}
-.chooser[data-settings="true"] section button {
-  height: 50px;
-  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  max-height: 90dvh;
 }
 .chooser nav {
-  padding: 12px;
-  background: var(--soft);
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
 }
 .chooser nav button {
-  width: 100%;
+  font-weight: 600;
+  padding-inline: 11px;
+  height: 32px;
 }
-.toggle {
-  padding: 3px 12px;
-  border-radius: 12px;
-  background: var(--hover);
+.chooser nav button:last-child {
+  padding-inline: 7px;
 }
-.toggle[data-on="true"] {
-  color: white;
-  background: #235fbc;
+.chooser[data-settings="true"] section {
+  max-height: none;
 }
-@media (max-width: 580px) {
-  .chooser[data-settings="true"] {
-    display: block;
-  }
-  .chooser nav {
-    display: flex;
-    overflow: auto;
-  }
-  .chooser nav button {
-    width: auto;
-  }
+.preferences {
+  padding: 18px 24px;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
-.tab:has([aria-selected="true"]) {
-  color: var(--ink);
-  background: var(--bg);
-  box-shadow: inset 0 2px var(--accent);
+.preferences h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
 }
-.tab:not(:has([aria-selected="true"])) {
+.preferences h3:not(:first-child) {
+  margin-top: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.preferences label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  min-height: 38px;
+  padding-block: 5px;
+  cursor: pointer;
+}
+.preferences small {
+  display: block;
+  margin-top: 2px;
   color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
 }
-.tabs.tiny .tab:has([aria-selected="true"]) {
+.preferences select {
+  width: 118px;
+  padding: 4px 8px;
+  background: var(--soft);
+  border: 1px solid var(--muted);
+  border-radius: 6px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.preferences input {
+  flex: none;
+  margin: 0;
+  cursor: pointer;
+}
+.preferences :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+@media (forced-colors: none) {
+  .preferences input {
+    appearance: none;
+    width: 34px;
+    height: 20px;
+    border-radius: 12px;
+    background: var(--muted);
+    padding: 3px;
+  }
+  .preferences input::before {
+    content: "";
+    display: block;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--bg);
+  }
+  .preferences input:checked {
+    background: var(--accent);
+  }
+  .preferences input:checked::before {
+    margin-inline-start: auto;
+  }
+}
+.chooser section button:focus-visible {
   background: var(--hover);
+}
+.chooser .bar:focus-within {
+  border-bottom-color: var(--accent);
+}
+.chooser section kbd {
+  flex-shrink: 0;
 }

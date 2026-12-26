@@ -239,7 +239,7 @@ export function Media(p) {
   let stamp,
     busy = false;
   const watch = setInterval(async () => {
-    if (disposed || p.doc?.kind !== "Excalidraw" || busy) return;
+    if (disposed || p.doc?.kind !== "Excalidraw" || !p.doc.path || busy) return;
     busy = true;
     try {
       const next = await call("changed", { path: p.doc.path });
@@ -259,7 +259,10 @@ export function Media(p) {
   return (
     <div class="media">
       <div class="bar">
-        {p.doc.kind === "Excalidraw" && (
+        {p.doc.kind === "Excalidraw" && !p.doc.path && (
+          <button onClick={p.save}>Save drawing…</button>
+        )}
+        {p.doc.kind === "Excalidraw" && p.doc.path && (
           <>
             <button
               onClick={async () => {
@@ -328,11 +331,15 @@ export function Media(p) {
             </button>
           </>
         )}
-        <button onClick={() => p.zoom(-0.1)}>−</button>
-        <button onClick={() => p.zoom(0)}>
+        <button aria-label="Zoom out" onClick={() => p.zoom(-0.1)}>
+          −
+        </button>
+        <button title="Reset zoom" onClick={() => p.zoom(0)}>
           {Math.round(p.zoomLevel * 100)}%
         </button>
-        <button onClick={() => p.zoom(0.1)}>+</button>
+        <button aria-label="Zoom in" onClick={() => p.zoom(0.1)}>
+          +
+        </button>
       </div>
       <div class="media-scroll">
         <div class="sheet" style={{ width: 100 * p.zoomLevel + "%" }}>

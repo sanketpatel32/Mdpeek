@@ -51,7 +51,7 @@ Use the sidebar to jump between paragraphs or JSON keys. It lists up to 150 entr
 
 ## Draw with an AI agent
 
-Choose **New Excalidraw** on the welcome screen or from the **+** menu in the tab bar. You can also open a local `.excalidraw` file or press `Ctrl+Alt+P` and choose **New Excalidraw drawing**. The active tab follows changes on disk. Zoom with `Ctrl++` and `Ctrl+-`, scroll to explore, and press `Ctrl+0` to fit the scene.
+Choose **New Excalidraw** from the **+** menu to open a blank drawing. Click **Save drawing…** or press `Ctrl+S` to choose a file before connecting an agent. You can also open an existing `.excalidraw` file. The active tab follows changes on disk. Zoom with `Ctrl++` and `Ctrl+-`, scroll to explore, and press `Ctrl+0` to fit the scene.
 
 1. Click **Copy MCP config** in the drawing toolbar. Add the copied server entry to an MCP client that supports local stdio servers. Keep any other server entries in your configuration.
 2. Enable the server in your client. It starts MDpeek with `--draw-mcp` and the selected file path. The connection stays scoped to that file even if you switch tabs. Stop the server in the client to disconnect.

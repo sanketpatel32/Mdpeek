@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.7.0] - 2026-12-26
+
+- Find preferences by group in Settings and search keyboard shortcuts by name.
+- Switch between cleaner tabs without numbered prefixes on untitled files. Tabs stay separate in narrow windows.
+- Open a blank Excalidraw canvas immediately and choose a file location when you save.
+- Use simpler file menus and a sidebar that shows Outline and Tasks only for Markdown documents.
+
 ## [4.6.0] - 2026-12-26
 
 - Switch files in compact tabs with Phosphor icons and an integrated Windows title bar. Use the tab menu to locate long or duplicate filenames.

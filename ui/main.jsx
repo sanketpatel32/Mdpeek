@@ -11,8 +11,6 @@ import FileText from "@phosphor-icons/core/assets/fill/file-text-fill.svg?raw";
 import FolderOpen from "@phosphor-icons/core/assets/fill/folder-open-fill.svg?raw";
 import Search from "@phosphor-icons/core/assets/regular/magnifying-glass.svg?raw";
 import Settings from "@phosphor-icons/core/assets/regular/gear-six.svg?raw";
-import Sun from "@phosphor-icons/core/assets/regular/sun.svg?raw";
-import Moon from "@phosphor-icons/core/assets/regular/moon.svg?raw";
 import Columns2 from "@phosphor-icons/core/assets/regular/columns.svg?raw";
 import ArrowDownToLine from "@phosphor-icons/core/assets/regular/download-simple.svg?raw";
 import Pin from "@phosphor-icons/core/assets/fill/push-pin-fill.svg?raw";
@@ -478,20 +476,23 @@ async function start() {
   update();
   if (updates && settings.auto_update) checkUpdate(false);
 }
+const blankDrawing = (d) => d?.kind === "Excalidraw" && !d.path;
 async function save(as = false, d = current(), reviewed) {
-  if (!d || d.text == null || d.saving) return;
+  if (!d || (d.text == null && !blankDrawing(d)) || d.saving) return;
   clearTimeout(d.saveTimer);
   d.saving = true;
   const text = d.text;
   try {
-    const result = await call("save", {
-      text,
-      as,
-      path: d.path,
-      name: d.name,
-      reviewed,
-      expected: d.saved,
-    });
+    const result = blankDrawing(d)
+      ? await call("drawing")
+      : await call("save", {
+          text,
+          as,
+          path: d.path,
+          name: d.name,
+          reviewed,
+          expected: d.saved,
+        });
     if (result) {
       const latest = d.text;
       Object.assign(d, result, {
@@ -695,18 +696,26 @@ function relativePath(path) {
     .replaceAll("\\", "/")
     .replace(/^\/+/, "");
 }
+function folderHint(path) {
+  return path ? relativePath(path).split("/").slice(0, -1).join("/") : "";
+}
 function tabName(d) {
-  const same = state().tabs.filter((t) => t.name === d.name);
-  if (same.length < 2) return d.name;
+  const tabs = state().tabs;
   const parent = d.path?.split(/[\\/]/).at(-2);
-  return (parent || same.indexOf(d) + 1) + " · " + d.name;
+  return parent && tabs.some((t) => t !== d && t.name === d.name)
+    ? parent + " · " + d.name
+    : d.name;
 }
 function popup(name) {
   setMenu(name);
   setQuery("");
   setResults([]);
   if (!dialog.open) dialog.showModal();
-  requestAnimationFrame(() => filter?.focus());
+  requestAnimationFrame(() => {
+    if (name === "Settings")
+      dialog.querySelector("nav [aria-pressed=true]")?.focus();
+    else filter?.focus();
+  });
 }
 function dismiss() {
   dialog.close();
@@ -714,6 +723,15 @@ function dismiss() {
 }
 function option(label, action, glyph = FileText, hint = "") {
   return { label, action, glyph, hint };
+}
+function newDrawing() {
+  add({
+    name: "Drawing.excalidraw",
+    kind: "Excalidraw",
+    index: 0,
+    image:
+      "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1200' height='800'%3E%3C/svg%3E",
+  });
 }
 function actions(name) {
   const d = current(),
@@ -723,11 +741,11 @@ function actions(name) {
     option(label, action, glyph, hint);
   const newDocs = [
     run("New Markdown", () => add(fresh()), FilePlus, "Ctrl N"),
-    run("New Excalidraw", async () => add(await call("drawing")), FilePlus),
+    run("New Excalidraw", newDrawing, Drawing),
     run("Daily note", daily, BookOpen, "Ctrl Shift D"),
 
-    run("New text file", () => add(fresh("", "Untitled.txt"))),
-    run("New JSON file", () => add(fresh("{}", "Untitled.json")), Code),
+    run("New text file", () => add(fresh("", "Untitled.txt")), FileText),
+    run("New JSON file", () => add(fresh("{}", "Untitled.json")), Json),
     ...s.templates.map((t) => run(t.name, () => add(fresh(t.text)))),
   ];
   if (name === "New") return newDocs;
@@ -798,42 +816,8 @@ function actions(name) {
         "F11",
       ),
     ];
-  if (name === "Settings")
-    return [
-      ...(s.updates
-        ? [
-            run("Check for updates", () => checkUpdate(true), ArrowDownToLine),
-            run(
-              "Automatic updates",
-              () => config("auto_update", !s.settings.auto_update),
-              Settings,
-              s.settings.auto_update ? "On" : "Off",
-            ),
-          ]
-        : []),
-      run(
-        s.dark_mode ? "Light theme" : "Dark theme",
-        () => {
-          s.dark_mode = !s.dark_mode;
-          update(true);
-        },
-        s.dark_mode ? Sun : Moon,
-      ),
-      ...Object.entries({
-        editor_word_wrap: "Wrap text",
-        editor_line_numbers: "Line numbers",
-        autosave: "Autosave",
-        version_history: "Local version history",
-        typewriter_mode: "Typewriter mode",
-      }).map(([key, label]) =>
-        run(
-          label,
-          () => config(key, !s.settings[key]),
-          Settings,
-          s.settings[key] ? "On" : "Off",
-        ),
-      ),
-    ];
+  if (name === "Shortcuts")
+    return actions("Commands").filter((o) => o.hint?.includes("Ctrl"));
   if (name === "Format")
     return [
       ["Bold", "**", "**"],
@@ -856,7 +840,7 @@ function actions(name) {
       Search,
       "Ctrl Shift F",
     ),
-    run("Toggle terminal", () => terminal(), SquareTerminal),
+    run("Toggle terminal", () => terminal(), SquareTerminal, "Ctrl Shift `"),
     run("Settings", () => popup("Settings"), Settings, "Ctrl ,"),
   ];
   if (d?.path && root)
@@ -879,7 +863,11 @@ function actions(name) {
         );
       }),
     );
+  if (blankDrawing(d)) list.unshift(run("Save", () => save(), Save, "Ctrl S"));
   if (d?.text != null) {
+    list.push(
+      run("Find in file", () => popup("Find in file"), Search, "Ctrl F"),
+    );
     list.push(
       run("Save as template", async () => {
         const name = prompt("Template name")?.trim();
@@ -917,6 +905,7 @@ function actions(name) {
             update();
           },
           History,
+          "Ctrl R",
         ),
       );
     list.unshift(
@@ -1111,7 +1100,7 @@ function editorKeys(e) {
 }
 function choose(o) {
   if (o) {
-    if (menu() !== "Settings") dismiss();
+    dismiss();
     o.action();
   }
 }
@@ -1143,41 +1132,12 @@ function App() {
     Math.max(1, state().tabs?.length || 1);
 
   const lines = createMemo(() => outline(doc()?.text));
-  const [category, setCategory] = createSignal("Editor");
+  const wordCount = createMemo(() => doc()?.text?.match(/\S+/g)?.length || 0);
+  const inSettings = () => menu() === "Settings" || menu() === "Shortcuts";
   const options = createMemo(() => {
     state();
     const m = menu();
-    if (!m) return [];
-    if (m === "Settings") {
-      const items = actions(m);
-      if (category() === "Appearance")
-        return [
-          ...items.filter((o) => o.label.includes("theme")),
-          ...["standard", "wide", "full"].map((w) =>
-            option(
-              w[0].toUpperCase() + w.slice(1) + " page width",
-              () => config("page_width", w),
-              BookOpen,
-              s.settings.page_width === w ? "✓" : "",
-            ),
-          ),
-        ];
-      if (category() === "Updates")
-        return items.filter((o) => o.label.includes("updates"));
-      if (category() === "Shortcuts")
-        return actions("Commands")
-          .filter((o) => o.hint?.includes("Ctrl"))
-          .map((o) => ({
-            ...o,
-            action: () => {
-              dismiss();
-              o.action();
-            },
-          }));
-      return items.filter(
-        (o) => !o.label.includes("theme") && !o.label.includes("updates"),
-      );
-    }
+    if (!m || m === "Settings") return [];
     if (m === "Search" || m === "History") return results();
     if (m === "Find in file") {
       const q = query().toLowerCase();
@@ -1227,6 +1187,21 @@ function App() {
       {icon(p.icon)}
       {p.children}
     </button>
+  );
+  const Preference = (p) => (
+    <label>
+      <div>
+        {p.label}
+        {p.detail && <small>{p.detail}</small>}
+      </div>
+      <input
+        type="checkbox"
+        role="switch"
+        aria-label={p.label}
+        checked={!!state().settings[p.setting]}
+        onChange={(e) => config(p.setting, e.currentTarget.checked)}
+      />
+    </label>
   );
   function Tree(p) {
     const groups = createMemo(() => {
@@ -1280,17 +1255,19 @@ function App() {
   const welcome = (
     <div class="welcome">
       <div>
-        <div class="brand">{icon(BookOpen, 28)} MDpeek</div>
-        <h1>Open a document</h1>
-        <button onClick={() => open()}>
-          {icon(FolderOpen)} Open file <kbd>Ctrl O</kbd>
-        </button>
-        <button onClick={() => add(fresh())}>
-          {icon(FilePlus)} New Markdown <kbd>Ctrl N</kbd>
-        </button>
-        <button onClick={folder}>
-          {icon(LayoutGrid)} Open folder <kbd>Ctrl Shift E</kbd>
-        </button>
+        <h1 class="brand">{icon(BookOpen, 32)} MDpeek</h1>
+        <div class="start-actions">
+          <button onClick={() => open()}>
+            {icon(FolderOpen)} Open file <kbd>Ctrl O</kbd>
+          </button>
+          <button onClick={() => add(fresh())}>
+            {icon(FilePlus)} New Markdown <kbd>Ctrl N</kbd>
+          </button>
+          <button onClick={newDrawing}>{icon(Drawing)} New Excalidraw</button>
+          <button onClick={folder}>
+            {icon(LayoutGrid)} Open folder <kbd>Ctrl Shift E</kbd>
+          </button>
+        </div>
         <Show when={state().recent_paths?.length}>
           <h4>Recent files</h4>
           <For each={state().recent_paths.slice(0, 5)}>{row}</For>
@@ -1381,7 +1358,7 @@ function App() {
                     <span>{state().tabs?.includes(d) && tabName(d)}</span>
                   </button>
                   <Button
-                    name={"Close " + d.name}
+                    name={"Close " + tabName(d)}
                     icon={X}
                     click={() => close(d)}
                   />
@@ -1449,7 +1426,9 @@ function App() {
                 icon={FilePlus}
                 click={() => popup("New")}
               />
-              <Button icon={FolderOpen} name="Open folder" click={folder} />
+              <Show when={state().space.root_dir}>
+                <Button icon={FolderOpen} name="Open folder" click={folder} />
+              </Show>
               <button
                 class="hide-tree"
                 aria-label="Close sidebar"
@@ -1481,29 +1460,33 @@ function App() {
                 </Show>
               </Show>
             </div>
-            <For each={["Outline", "Tasks"]}>
-              {(label) => (
-                <details class="outline">
-                  <summary>{label}</summary>
-                  <For
-                    each={lines().filter((t) => t.task === (label === "Tasks"))}
-                    fallback={
-                      <p>No {label === "Tasks" ? "tasks" : "headings"}</p>
-                    }
-                  >
-                    {(t) => (
-                      <button
-                        style={{ "padding-left": 8 + t.level * 8 + "px" }}
-                        onClick={() => jump(t.line)}
-                      >
-                        {t.task ? (t.done ? "☑" : "☐") : "#"}{" "}
-                        <span>{t.title}</span>
-                      </button>
-                    )}
-                  </For>
-                </details>
-              )}
-            </For>
+            <Show when={doc()?.kind === "Markdown"}>
+              <For each={["Outline", "Tasks"]}>
+                {(label) => (
+                  <details class="outline">
+                    <summary>{label}</summary>
+                    <For
+                      each={lines().filter(
+                        (t) => t.task === (label === "Tasks"),
+                      )}
+                      fallback={
+                        <p>No {label === "Tasks" ? "tasks" : "headings"}</p>
+                      }
+                    >
+                      {(t) => (
+                        <button
+                          style={{ "padding-left": 8 + t.level * 8 + "px" }}
+                          onClick={() => jump(t.line)}
+                        >
+                          {t.task ? (t.done ? "☑" : "☐") : "#"}{" "}
+                          <span>{t.title}</span>
+                        </button>
+                      )}
+                    </For>
+                  </details>
+                )}
+              </For>
+            </Show>
             <button onClick={() => popup("Settings")}>
               {icon(Settings)} Settings <kbd>Ctrl ,</kbd>
             </button>
@@ -1521,7 +1504,7 @@ function App() {
               <span class="crumb" title={doc()?.path}>
                 {doc()?.path
                   ? relativePath(doc().path).split("/").join("  ›  ")
-                  : doc()?.name}
+                  : ""}
               </span>
               <Show when={state().version}>
                 <button onClick={install}>Install {state().version}</button>
@@ -1530,7 +1513,12 @@ function App() {
                 <Show
                   when={doc()?.kind === "Markdown" && doc()?.mode !== "Preview"}
                 >
-                  <button class="format" onClick={() => popup("Format")}>
+                  <button
+                    class="format"
+                    title="Format text"
+                    aria-label="Format text"
+                    onClick={() => popup("Format")}
+                  >
                     Aa
                   </button>
                 </Show>
@@ -1581,6 +1569,7 @@ function App() {
               <Show when={doc()?.image}>
                 <Media
                   doc={doc()}
+                  save={() => save()}
                   page={page}
                   zoom={zoom}
                   zoomLevel={doc()?.zoom}
@@ -1607,6 +1596,9 @@ function App() {
                   <textarea
                     ref={editor}
                     aria-label="Source"
+                    placeholder={
+                      doc()?.kind === "Markdown" ? "Start writing…" : undefined
+                    }
                     spellcheck={false}
                     wrap={state().settings.editor_word_wrap ? "soft" : "off"}
                     value={doc()?.text ?? ""}
@@ -1742,22 +1734,29 @@ function App() {
           </div>
         </div>
       </div>
-      <Show when={doc() && !state().focus}>
+      <Show when={doc() && !state().focus && !blankDrawing(doc())}>
         <footer class="status">
           <button
             disabled={doc()?.text == null}
-            onClick={() => doc()?.text != null && save()}
+            title={doc()?.text != null ? "Save (Ctrl S)" : undefined}
+            onClick={() => save()}
           >
-            {dirty(doc())
-              ? "● Unsaved changes"
-              : doc()?.path
-                ? "✓ Saved"
-                : "Untitled"}
+            {dirty(doc()) ? (
+              <>
+                <i class="unsaved" />
+                Unsaved changes
+              </>
+            ) : doc()?.path ? (
+              <>{icon(Check, 14)} Saved</>
+            ) : (
+              <>{icon(Save, 14)} Save as…</>
+            )}
           </button>
           <div class="grow" />
           <Show when={doc()?.text != null}>
             <small>
-              {(doc()?.text?.match(/\S+/g)?.length || 0).toLocaleString()} words
+              {wordCount().toLocaleString()}{" "}
+              {wordCount() === 1 ? "word" : "words"}
             </small>
             <button onClick={() => popup("View")}>
               {doc()?.encoding || "View options"}
@@ -1767,37 +1766,95 @@ function App() {
       </Show>
       <dialog
         ref={dialog}
+        aria-label={menu() || "Commands"}
         onCancel={() => setMenu("")}
         onClick={(e) => {
           if (e.target === dialog) dismiss();
         }}
       >
-        <div class="chooser" data-settings={String(menu() === "Settings")}>
-          <Show when={menu() === "Settings"}>
-            <div class="bar">
-              <h2>Settings</h2>
+        <div class="chooser" data-settings={String(inSettings())}>
+          <Show when={inSettings()}>
+            <nav aria-label="Settings">
+              <button
+                aria-pressed={String(menu() === "Settings")}
+                onClick={() => popup("Settings")}
+              >
+                Settings
+              </button>
+              <button
+                aria-pressed={String(menu() === "Shortcuts")}
+                onClick={() => popup("Shortcuts")}
+              >
+                Shortcuts
+              </button>
               <div class="grow" />
               <Button name="Close settings" icon={X} click={dismiss} />
-            </div>
-            <nav>
-              <For
-                each={[
-                  "Editor",
-                  "Appearance",
-                  "Shortcuts",
-                  ...(state().updates ? ["Updates"] : []),
-                ]}
-              >
-                {(n) => (
-                  <button
-                    aria-pressed={String(category() === n)}
-                    onClick={() => setCategory(n)}
-                  >
-                    {n}
-                  </button>
-                )}
-              </For>
             </nav>
+          </Show>
+          <Show when={menu() === "Settings"}>
+            <div class="preferences">
+              <h3>Appearance</h3>
+              <label>
+                Theme
+                <select
+                  value={state().dark_mode ? "dark" : "light"}
+                  onChange={(e) => {
+                    s.dark_mode = e.currentTarget.value === "dark";
+                    update(true);
+                  }}
+                >
+                  <option value="light">Light</option>
+                  <option value="dark">Dark</option>
+                </select>
+              </label>
+              <label>
+                Page width
+                <select
+                  value={state().settings.page_width}
+                  onChange={(e) => config("page_width", e.currentTarget.value)}
+                >
+                  <option value="standard">Standard</option>
+                  <option value="wide">Wide</option>
+                  <option value="full">Full</option>
+                </select>
+              </label>
+              <h3>Editor</h3>
+              <Preference setting="editor_word_wrap" label="Wrap long lines" />
+              <Preference
+                setting="editor_line_numbers"
+                label="Show line numbers"
+              />
+              <Preference
+                setting="typewriter_mode"
+                label="Typewriter mode"
+                detail="Center the current line when you press Enter."
+              />
+              <h3>Files</h3>
+              <Preference
+                setting="autosave"
+                label="Autosave"
+                detail="Save existing files when you pause typing."
+              />
+              <Preference
+                setting="version_history"
+                label="Keep local version history"
+              />
+              <Show when={state().updates}>
+                <h3>Updates</h3>
+                <Preference
+                  setting="auto_update"
+                  label="Check for updates on startup"
+                />
+                <button
+                  onClick={() => {
+                    dismiss();
+                    checkUpdate(true);
+                  }}
+                >
+                  {icon(ArrowDownToLine)} Check for updates
+                </button>
+              </Show>
+            </div>
           </Show>
           <div class="bar" hidden={menu() === "Settings"}>
             {icon(Search)}
@@ -1805,11 +1862,13 @@ function App() {
               ref={filter}
               value={query()}
               placeholder={
-                menu() === "Search"
-                  ? "Search in folder"
-                  : menu() === "Quick open"
-                    ? "Find a file"
-                    : menu()
+                {
+                  Search: "Search in folder",
+                  Commands: "Search commands",
+                  Shortcuts: "Search shortcuts",
+                  New: "Choose a document type",
+                  "Quick open": "Find a file",
+                }[menu()] || menu()
               }
               aria-label={menu() || "Filter"}
               onInput={(e) => {
@@ -1848,6 +1907,7 @@ function App() {
             <kbd>Esc</kbd>
           </div>
           <section
+            hidden={menu() === "Settings"}
             onKeyDown={(e) => {
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault();
@@ -1864,7 +1924,11 @@ function App() {
                 <p>
                   {menu() === "Search" && !query()
                     ? "Type to search the current folder."
-                    : "No matches"}
+                    : menu() === "Find in file" && !query()
+                      ? "Type to find text in this file."
+                      : menu() === "Quick open" && !query()
+                        ? "Open a file or folder to see it here."
+                        : "No matches"}
                 </p>
               }
             >
@@ -1872,12 +1936,12 @@ function App() {
                 <button onClick={() => choose(o)}>
                   {icon(o.glyph)}
                   <span>{o.label}</span>
-                  <kbd
-                    class={o.hint === "On" || o.hint === "Off" ? "toggle" : ""}
-                    data-on={String(o.hint === "On")}
-                  >
-                    {o.hint}
-                  </kbd>
+                  {o.hint &&
+                    (menu() === "Tabs" || menu() === "Quick open" ? (
+                      <kbd title={o.hint}>{folderHint(o.hint)}</kbd>
+                    ) : (
+                      <kbd>{o.hint}</kbd>
+                    ))}
                 </button>
               )}
             </For>
@@ -1921,7 +1985,7 @@ window.addEventListener("keydown", (e) => {
       .find((x) => x.label === label)
       ?.action();
   const shortcuts = {
-    cb: () => (e.target === activeEditor() ? insert("**", "**") : panel),
+    cb: () => (e.target === activeEditor() ? insert("**", "**") : panel()),
     csl: () => {
       s.dark_mode = !s.dark_mode;
       update(true);
