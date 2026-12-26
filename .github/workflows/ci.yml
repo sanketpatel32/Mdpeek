@@ -118,6 +118,15 @@ jobs:
       - name: Build
         run: cargo build --locked --release -p mdpeek
 
+      - name: Upload portable Windows build
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: mdpeek-windows-${{ github.sha }}
+          path: target/release/mdpeek.exe
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Verify automatic terminal reconnection
         if: runner.os == 'Windows'
         shell: pwsh
@@ -133,15 +142,6 @@ jobs:
         with:
           name: windows-startup
           path: benchmark.json
-          retention-days: 7
-
-      - name: Upload portable Windows build
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v7
-        with:
-          name: mdpeek-windows-${{ github.sha }}
-          path: target/release/mdpeek.exe
-          if-no-files-found: error
           retention-days: 7
 
   quality:
