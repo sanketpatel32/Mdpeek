@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.6.0] - 2026-12-26
+
+- Switch files in compact tabs with Phosphor icons and an integrated Windows title bar. Use the tab menu to locate long or duplicate filenames.
+- Browse a folder tree and switch directly between Edit, Split and Preview. Ctrl+F searches the current file, Ctrl+P finds files and Ctrl+Shift+F searches the folder.
+- Save changes before closing and compare conflicting disk edits before choosing which version to keep.
+- Use a bundled Solid 2 workspace, native libghostty-vt terminal and WebGPU graphics with a Canvas fallback.
+- Windows requires the WebView2 Runtime. Linux requires WebKitGTK 4.1. Start with --classic for the previous GPUI workspace, including workspace replace and Task Inbox.
+
 ## [4.5.0] - 2026-12-26
 
 - Start a note, open a folder, or switch between recent and pinned files from the redesigned welcome screen.

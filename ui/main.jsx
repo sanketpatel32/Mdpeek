@@ -1,42 +1,87 @@
 import { createSignal, For, Show, createMemo } from "solid-js";
 import { render } from "@solidjs/web";
-import {
-  PanelLeft,
-  LayoutGrid,
-  ChevronDown,
-  Plus,
-  X,
-  Ellipsis,
-  SquareTerminal,
-  FileText,
-  FolderOpen,
-  Search,
-  Settings,
-  Sun,
-  Moon,
-  Columns2,
-  ArrowDownToLine,
-  Pin,
-  Check,
-  FilePlus,
-  Save,
-  Code,
-  Eye,
-  BookOpen,
-  History,
-  createElement,
-} from "lucide";
+import PanelLeft from "@phosphor-icons/core/assets/regular/sidebar.svg?raw";
+import LayoutGrid from "@phosphor-icons/core/assets/fill/squares-four-fill.svg?raw";
+import ChevronDown from "@phosphor-icons/core/assets/regular/caret-down.svg?raw";
+import Plus from "@phosphor-icons/core/assets/regular/plus.svg?raw";
+import X from "@phosphor-icons/core/assets/regular/x.svg?raw";
+import Ellipsis from "@phosphor-icons/core/assets/bold/dots-three-bold.svg?raw";
+import SquareTerminal from "@phosphor-icons/core/assets/regular/terminal-window.svg?raw";
+import FileText from "@phosphor-icons/core/assets/fill/file-text-fill.svg?raw";
+import FolderOpen from "@phosphor-icons/core/assets/fill/folder-open-fill.svg?raw";
+import Search from "@phosphor-icons/core/assets/regular/magnifying-glass.svg?raw";
+import Settings from "@phosphor-icons/core/assets/regular/gear-six.svg?raw";
+import Sun from "@phosphor-icons/core/assets/regular/sun.svg?raw";
+import Moon from "@phosphor-icons/core/assets/regular/moon.svg?raw";
+import Columns2 from "@phosphor-icons/core/assets/regular/columns.svg?raw";
+import ArrowDownToLine from "@phosphor-icons/core/assets/regular/download-simple.svg?raw";
+import Pin from "@phosphor-icons/core/assets/fill/push-pin-fill.svg?raw";
+import Check from "@phosphor-icons/core/assets/regular/check.svg?raw";
+import FilePlus from "@phosphor-icons/core/assets/regular/file-plus.svg?raw";
+import Save from "@phosphor-icons/core/assets/regular/floppy-disk.svg?raw";
+import Code from "@phosphor-icons/core/assets/regular/code.svg?raw";
+import Eye from "@phosphor-icons/core/assets/regular/eye.svg?raw";
+import BookOpen from "@phosphor-icons/core/assets/regular/book-open.svg?raw";
+import History from "@phosphor-icons/core/assets/regular/clock-counter-clockwise.svg?raw";
+import Folder from "@phosphor-icons/core/assets/fill/folder-fill.svg?raw";
+import Pdf from "@phosphor-icons/core/assets/fill/file-pdf-fill.svg?raw";
+import ImageFile from "@phosphor-icons/core/assets/fill/file-image-fill.svg?raw";
+import Json from "@phosphor-icons/core/assets/bold/brackets-curly-bold.svg?raw";
+import Sheet from "@phosphor-icons/core/assets/fill/file-xls-fill.svg?raw";
+import Drawing from "@phosphor-icons/core/assets/fill/polygon-fill.svg?raw";
+import Edit from "@phosphor-icons/core/assets/regular/pencil-simple.svg?raw";
+import Minimize from "@phosphor-icons/core/assets/regular/minus.svg?raw";
+import Maximize from "@phosphor-icons/core/assets/regular/square.svg?raw";
+import Restore from "@phosphor-icons/core/assets/regular/copy.svg?raw";
 import { call } from "./bridge";
 import { Preview, Media, Grid } from "./document";
 import { Terminal } from "./terminal";
 import "./style.css";
-const icon = (data, size = 16) =>
-  createElement(data, {
-    width: size,
-    height: size,
-    "stroke-width": 1.65,
-    "aria-hidden": "true",
-  });
+const icons = new Map();
+function icon(data, size = 17) {
+  if (!icons.has(data))
+    icons.set(
+      data,
+      new DOMParser().parseFromString(data, "image/svg+xml").documentElement,
+    );
+  const svg = document.importNode(icons.get(data), true);
+  svg.setAttribute("width", size);
+  svg.setAttribute("height", size);
+  svg.setAttribute("aria-hidden", "true");
+  return svg;
+}
+function fileIcon(name) {
+  const ext = name?.split(".").pop().toLowerCase();
+  const glyph =
+    {
+      pdf: Pdf,
+      json: Json,
+      csv: Sheet,
+      xlsx: Sheet,
+      tsv: Sheet,
+      excalidraw: Drawing,
+    }[ext] ||
+    (/^(png|jpe?g|gif|webp|svg|bmp|avif)$/.test(ext) ? ImageFile : FileText);
+  const node = icon(glyph, 18);
+  node.setAttribute(
+    "class",
+    "file-symbol " +
+      (glyph === Pdf
+        ? "pdf"
+        : glyph === Sheet
+          ? "sheet-icon"
+          : glyph === Json
+            ? "json"
+            : glyph === Drawing || glyph === ImageFile
+              ? "art"
+              : ""),
+  );
+  return node;
+}
+const windows = window.mdpeekWindows === true;
+function windowAction(action) {
+  window.ipc?.postMessage(JSON.stringify({ op: "window", action, id: 0 }));
+}
 const fileName = (path) => path?.split(/[\\/]/).pop();
 let count = 0;
 const closedTabs = [];
@@ -66,13 +111,6 @@ async function install() {
     call("quit");
   }
 }
-function revealTab() {
-  document
-    .querySelector("[aria-selected=true]")
-    ?.closest(".tab")
-    ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-}
-window.addEventListener("resize", revealTab);
 const emptySpace = (name) => ({
   name,
   open_paths: [],
@@ -230,7 +268,6 @@ function activate(i, rememberPrevious = true) {
   s.active = Math.max(0, i);
   update(true);
   queueMicrotask(() => {
-    revealTab();
     const el = activeEditor(),
       d = current();
     if (el && d) {
@@ -240,9 +277,68 @@ function activate(i, rememberPrevious = true) {
     }
   });
 }
-function close(d = current()) {
-  if (!d || (dirty(d) && !confirm("Discard changes to " + d.name + "?")))
-    return;
+function decision(title, detail, choices, columns) {
+  return new Promise((resolve) => {
+    const modal = document.createElement("dialog");
+    modal.className = "decision";
+    const h = document.createElement("h2"),
+      p = document.createElement("p"),
+      footer = document.createElement("footer");
+    h.textContent = title;
+    p.textContent = detail;
+    modal.append(h, p);
+    if (columns) {
+      modal.classList.add("compare");
+      const panes = document.createElement("div");
+      for (const [label, value] of columns) {
+        const pane = document.createElement("section"),
+          heading = document.createElement("strong"),
+          body = document.createElement("pre");
+        heading.textContent = label;
+        body.textContent = value;
+        pane.append(heading, body);
+        panes.append(pane);
+      }
+      modal.append(panes);
+    }
+    for (const [id, label] of [["cancel", "Cancel"], ...choices]) {
+      const b = document.createElement("button");
+      b.textContent = label;
+      b.onclick = () => modal.close(id);
+      footer.append(b);
+    }
+    modal.append(footer);
+    document.querySelector("main").append(modal);
+    modal.onclose = () => {
+      modal.remove();
+      resolve(modal.returnValue);
+    };
+    modal.showModal();
+  });
+}
+async function allowClose(d) {
+  if (d.saving) return false;
+  if (!dirty(d)) return true;
+  const pdf = d.kind === "Pdf";
+  const result = await decision(
+    "Save changes to " + d.name + "?",
+    pdf
+      ? "Save annotations to a separate PDF."
+      : "Closing without saving will discard your latest edits.",
+    [
+      ["discard", "Don’t save"],
+      ["save", pdf ? "Save a copy" : "Save"],
+    ],
+  );
+  if (result === "discard") return true;
+  if (result !== "save") return false;
+  if (pdf) return !!(await call("annotate", { path: d.path, marks: d.marks }));
+  await save(false, d);
+  return !dirty(d);
+}
+async function close(d = current()) {
+  if (!d || !(await allowClose(d))) return;
+  clearTimeout(d.saveTimer);
   remember();
   if (d.path) closedTabs.push(d.path);
   const previous = current();
@@ -357,13 +453,19 @@ async function start() {
   update();
   if (updates && settings.auto_update) checkUpdate(false);
 }
-async function save(as = false, d = current()) {
+async function save(as = false, d = current(), reviewed) {
   if (!d || d.text == null || d.saving) return;
   clearTimeout(d.saveTimer);
   d.saving = true;
   const text = d.text;
   try {
-    const result = await call("save", { text, as, path: d.path, name: d.name });
+    const result = await call("save", {
+      text,
+      as,
+      path: d.path,
+      name: d.name,
+      reviewed,
+    });
     if (result) {
       const latest = d.text;
       Object.assign(d, result, {
@@ -376,6 +478,50 @@ async function save(as = false, d = current()) {
       ].slice(0, 20);
       update(true);
       notify("Saved " + d.name);
+    }
+  } catch (error) {
+    if (!error.message.includes("File changed on disk")) throw error;
+    const { disk, modified } = await call("compare", { path: d.path });
+    const choice = await decision(
+      "File changed on disk",
+      d.name + " · Modified " + modified,
+      [
+        ["compare", "Compare"],
+        ["copy", "Save a copy"],
+      ],
+    );
+    const action =
+      choice === "compare"
+        ? await decision(
+            "Compare changes",
+            d.name,
+            [
+              ["reload", "Discard my edits"],
+              ["overwrite", "Overwrite disk"],
+              ["copy", "Save a copy"],
+            ],
+            [
+              ["Your unsaved edits", text],
+              ["On disk · " + modified, disk],
+            ],
+          )
+        : choice;
+    if (d.text !== text)
+      return notify("The draft has changed. Save again to review it.");
+    d.saving = false;
+    if (action === "copy") return save(true, d);
+    if (
+      action === "overwrite" &&
+      confirm("Replace the file on disk with your edits?")
+    )
+      return save(false, d, disk);
+    if (
+      action === "reload" &&
+      confirm("Discard your unsaved changes and reload the file?")
+    ) {
+      const data = await call("read", { path: d.path });
+      Object.assign(d, data, { saved: data.text });
+      update();
     }
   } finally {
     d.saving = false;
@@ -495,6 +641,18 @@ function toggle(t) {
   const lines = current().text.split("\n");
   lines[t.line] = lines[t.line].replace(/\[[ xX]\]/, t.done ? "[ ]" : "[x]");
   edit(lines.join("\n"));
+}
+function relativePath(path) {
+  const root = state().space?.root_dir;
+  return (root && path.startsWith(root) ? path.slice(root.length) : path)
+    .replaceAll("\\", "/")
+    .replace(/^\/+/, "");
+}
+function tabName(d) {
+  const same = state().tabs.filter((t) => t.name === d.name);
+  if (same.length < 2) return d.name;
+  const parent = d.path?.split(/[\\/]/).at(-2);
+  return (parent || same.indexOf(d) + 1) + " · " + d.name;
 }
 function popup(name) {
   setMenu(name);
@@ -638,7 +796,7 @@ function actions(name) {
     ...newDocs,
     run("Open file", () => open(), FolderOpen, "Ctrl O"),
     run("Open folder", folder, FolderOpen, "Ctrl Shift E"),
-    run("Quick open", () => popup("Quick open"), Search, "Ctrl P"),
+    run("Find a file", () => popup("Quick open"), Search, "Ctrl P"),
     run(
       "Search in folder",
       () => (root ? popup("Search") : folder()),
@@ -925,12 +1083,48 @@ function resize(e, variable, axis, reverse = false) {
   );
 }
 function App() {
+  const [tabWidth, setTabWidth] = createSignal(1200);
+  let strip;
+  queueMicrotask(() =>
+    new ResizeObserver(([entry]) =>
+      setTabWidth(entry.contentRect.width),
+    ).observe(strip.parentElement),
+  );
+  const tabShare = () =>
+    (tabWidth() - (windows ? 272 : 134)) /
+    Math.max(1, state().tabs?.length || 1);
+
   const lines = createMemo(() => outline(doc()?.text));
   const options = createMemo(() => {
     state();
     const m = menu();
     if (!m) return [];
     if (m === "Search" || m === "History") return results();
+    if (m === "Find in file") {
+      const q = query().toLowerCase();
+      if (!q) return [];
+      const hits = [];
+      for (const [line, value] of (doc()?.text || "").split("\n").entries()) {
+        const col = value.toLowerCase().indexOf(q);
+        if (col >= 0)
+          hits.push(
+            option(
+              value.trim(),
+              () => {
+                jump(line);
+                const start = current().cursor + col;
+                requestAnimationFrame(() =>
+                  activeEditor()?.setSelectionRange(start, start + q.length),
+                );
+              },
+              Search,
+              "Line " + (line + 1),
+            ),
+          );
+        if (hits.length >= 200) break;
+      }
+      return hits;
+    }
     const q = query().toLowerCase();
     return actions(m)
       .filter((x) => (x.label + " " + x.hint).toLowerCase().includes(q))
@@ -955,9 +1149,49 @@ function App() {
       {p.children}
     </button>
   );
+  function Tree(p) {
+    const groups = createMemo(() => {
+      const folders = new Map(),
+        files = [];
+      for (const path of p.paths) {
+        const parts = relativePath(path).split("/");
+        if (parts.length <= p.depth + 1) {
+          files.push(path);
+          continue;
+        }
+        const dir = parts[p.depth];
+        if (!folders.has(dir)) folders.set(dir, []);
+        folders.get(dir).push(path);
+      }
+      return { folders: [...folders], files };
+    });
+    return (
+      <>
+        <For each={groups().folders}>
+          {([name, paths]) => (
+            <details open={paths.includes(doc()?.path)}>
+              <summary>
+                {icon(Folder, 17)}
+                <span>{name}</span>
+              </summary>
+              <div class="depth">
+                <Tree paths={paths} depth={p.depth + 1} />
+              </div>
+            </details>
+          )}
+        </For>
+        <For each={groups().files}>{row}</For>
+      </>
+    );
+  }
   const row = (path) => (
-    <button title={path} onClick={() => open(path)}>
-      {icon(FileText, 14)}
+    <button
+      class="file-row"
+      aria-current={doc()?.path === path ? "page" : undefined}
+      title={path}
+      onClick={() => open(path)}
+    >
+      {fileIcon(path)}
       <span>{fileName(path)}</span>
     </button>
   );
@@ -985,21 +1219,38 @@ function App() {
   return (
     <main class={state().dark_mode ? "dark" : ""}>
       <Show when={!state().focus}>
-        <header>
+        <header
+          onMouseDown={(e) => {
+            if (
+              windows &&
+              e.button === 0 &&
+              !e.target.closest("button,.tab") &&
+              e.detail === 1
+            )
+              windowAction("drag");
+          }}
+          onDblClick={(e) => {
+            if (windows && !e.target.closest("button,.tab"))
+              windowAction("maximize");
+          }}
+        >
           <Button
-            name="Toggle sidebar"
-            icon={PanelLeft}
-            click={panel}
-            pressed={state().space?.sidebar_visible}
+            name="Spaces"
+            icon={LayoutGrid}
+            click={() => popup("Spaces")}
           />
-          <Button name="Spaces" icon={LayoutGrid} click={() => popup("Spaces")}>
-            <span class="space">{state().space?.name}</span>
-            {icon(ChevronDown, 13)}
-          </Button>
-          <Show when={state().version}>
-            <button onClick={install}>Install {state().version}</button>
-          </Show>
-          <div class="tabs" role="tablist" aria-label="Documents">
+          <div
+            ref={strip}
+            class={
+              tabShare() < 50
+                ? "tabs dense tiny"
+                : tabShare() < 108
+                  ? "tabs dense"
+                  : "tabs"
+            }
+            role="tablist"
+            aria-label="Documents"
+          >
             <For each={state().tabs}>
               {(d, i) => (
                 <div
@@ -1012,7 +1263,12 @@ function App() {
                     role="tab"
                     aria-selected={String(state().active === i())}
                     tabIndex={state().active === i() ? 0 : -1}
-                    title={d.path || d.name}
+                    title={state().tabs?.includes(d) && (d.path || d.name)}
+                    aria-label={
+                      state().tabs?.includes(d)
+                        ? tabName(d) + (dirty(d) ? ", unsaved" : "")
+                        : ""
+                    }
                     onClick={() => activate(i())}
                     onKeyDown={(e) => {
                       if (
@@ -1039,8 +1295,9 @@ function App() {
                       }
                     }}
                   >
+                    {state().tabs?.includes(d) && fileIcon(d.name)}
                     {state().tabs?.includes(d) && dirty(d) && <i />}
-                    <span>{state().tabs?.includes(d) && d.name}</span>
+                    <span>{state().tabs?.includes(d) && tabName(d)}</span>
                   </button>
                   <Button
                     name={"Close " + d.name}
@@ -1052,79 +1309,181 @@ function App() {
             </For>
           </div>
           <Button name="New" icon={Plus} click={() => popup("New")} />
+          <div class="grow" />
           <Show when={state().tabs?.length > 1}>
             <Button
-              name="Tabs"
+              name="All tabs"
               icon={ChevronDown}
               click={() => popup("Tabs")}
             />
           </Show>
-          <Show when={doc()?.text != null}>
-            <small class="stats">
-              {(doc()?.text?.match(/\S+/g)?.length || 0).toLocaleString()} words
-            </small>
-            <Show
-              when={doc()?.kind === "Markdown" && doc()?.mode !== "Preview"}
-            >
-              <button onClick={() => popup("Format")}>Aa</button>
-            </Show>
-            <button onClick={() => popup("View")}>
-              {doc()?.mode}
-              {icon(ChevronDown, 14)}
-            </button>
+          <Show when={windows}>
+            <div class="caption">
+              <Button
+                name="Minimize"
+                icon={Minimize}
+                click={() => windowAction("minimize")}
+              />
+              <Button
+                name="Maximize or restore"
+                icon={Maximize}
+                click={() => windowAction("maximize")}
+              />
+              <Button
+                name="Close window"
+                icon={X}
+                click={() => window.requestQuit()}
+              />
+            </div>
           </Show>
-          <Button
-            name="Terminal"
-            icon={SquareTerminal}
-            click={() => terminal()}
-            pressed={state().showTerm}
-          />
-          <Button
-            name="Commands"
-            icon={Ellipsis}
-            click={() => popup("Commands")}
-          />
         </header>
+      </Show>
+      <Show when={windows}>
+        <For each={["n", "nw", "ne", "s", "se", "sw", "w", "e"]}>
+          {(edge) => (
+            <div
+              class={"edge " + edge}
+              onMouseDown={(e) => {
+                if (e.button === 0) windowAction(edge);
+              }}
+            />
+          )}
+        </For>
+      </Show>
+      <Show when={state().focus}>
+        <button
+          class="exit-focus"
+          onClick={() => {
+            s.focus = false;
+            update();
+          }}
+        >
+          Exit focus · Esc
+        </button>
       </Show>
       <div class="workspace">
         <Show when={state().space?.sidebar_visible && !state().focus}>
           <aside>
             <div class="bar">
-              <strong>{fileName(state().space.root_dir) || "Workspace"}</strong>
+              <button class="space" onClick={() => popup("Spaces")}>
+                <span>{state().space.name}</span>
+                {icon(ChevronDown, 13)}
+              </button>
               <Button
-                icon={Search}
-                name="Quick open"
-                click={() => popup("Quick open")}
+                name="New document"
+                icon={FilePlus}
+                click={() => popup("New")}
               />
               <Button icon={FolderOpen} name="Open folder" click={folder} />
             </div>
-            <Show when={state().pinned_paths?.length}>
-              <h4>Pinned</h4>
-              <For each={state().pinned_paths}>{row}</For>
-            </Show>
-            <Show when={lines().length}>
-              <h4>Outline</h4>
-              <For each={lines()}>
-                {(t) => (
-                  <button
-                    style={{ "padding-left": 8 + t.level * 8 + "px" }}
-                    onClick={() => jump(t.line)}
+            <button class="quick" onClick={() => popup("Quick open")}>
+              {icon(Search)} Find a file <kbd>Ctrl P</kbd>
+            </button>
+            <div class="tree">
+              <Show when={state().pinned_paths?.length}>
+                <h4>Pinned</h4>
+                <For each={state().pinned_paths}>{row}</For>
+              </Show>
+              <Show
+                when={state().space.root_dir}
+                fallback={
+                  <button onClick={folder}>{icon(Plus)} Open folder</button>
+                }
+              >
+                <h4 title={state().space.root_dir}>
+                  {fileName(state().space.root_dir)}
+                </h4>
+                <Tree paths={state().files} depth={0} />
+                <Show when={!state().files.length}>
+                  <p>No supported files</p>
+                </Show>
+              </Show>
+            </div>
+            <For each={["Outline", "Tasks"]}>
+              {(label) => (
+                <details class="outline">
+                  <summary>{label}</summary>
+                  <For
+                    each={lines().filter((t) => t.task === (label === "Tasks"))}
+                    fallback={
+                      <p>No {label === "Tasks" ? "tasks" : "headings"}</p>
+                    }
                   >
-                    {t.task ? (t.done ? "☑" : "☐") : "#"} <span>{t.title}</span>
-                  </button>
-                )}
-              </For>
-            </Show>
-            <Show when={state().files?.length}>
-              <h4>Files</h4>
-              <For each={state().files.slice(0, 500)}>{row}</For>
-            </Show>
-            <Show when={!state().files?.length && !lines().length}>
-              <button onClick={folder}>{icon(Plus)} Open folder</button>
-            </Show>
+                    {(t) => (
+                      <button
+                        style={{ "padding-left": 8 + t.level * 8 + "px" }}
+                        onClick={() => jump(t.line)}
+                      >
+                        {t.task ? (t.done ? "☑" : "☐") : "#"}{" "}
+                        <span>{t.title}</span>
+                      </button>
+                    )}
+                  </For>
+                </details>
+              )}
+            </For>
+            <button onClick={() => popup("Settings")}>
+              {icon(Settings)} Settings <kbd>Ctrl ,</kbd>
+            </button>
           </aside>
         </Show>
         <div class="desk">
+          <Show when={!state().focus}>
+            <div class="bar docbar">
+              <Button
+                name="Toggle sidebar"
+                icon={PanelLeft}
+                click={panel}
+                pressed={state().space?.sidebar_visible}
+              />
+              <span class="crumb" title={doc()?.path}>
+                {doc()?.path
+                  ? relativePath(doc().path).split("/").join("  ›  ")
+                  : doc()?.name}
+              </span>
+              <Show when={state().version}>
+                <button onClick={install}>Install {state().version}</button>
+              </Show>
+              <Show when={doc()?.text != null}>
+                <Show
+                  when={doc()?.kind === "Markdown" && doc()?.mode !== "Preview"}
+                >
+                  <button class="format" onClick={() => popup("Format")}>
+                    Aa
+                  </button>
+                </Show>
+                <div class="modes">
+                  <For each={["Edit", "Split", "Preview"]}>
+                    {(v, i) => (
+                      <button
+                        aria-pressed={String(doc()?.mode === v)}
+                        onClick={() => mode(v)}
+                      >
+                        {icon([Edit, Columns2, BookOpen][i()], 15)}
+                        {v}
+                      </button>
+                    )}
+                  </For>
+                </div>
+                <Button
+                  name="Find in file (Ctrl F)"
+                  icon={Search}
+                  click={() => popup("Find in file")}
+                />
+              </Show>
+              <Button
+                name="Terminal"
+                icon={SquareTerminal}
+                click={() => terminal()}
+                pressed={state().showTerm}
+              />
+              <Button
+                name="Commands"
+                icon={Ellipsis}
+                click={() => popup("Commands")}
+              />
+            </div>
+          </Show>
           <section
             class="pages"
             role="tabpanel"
@@ -1298,6 +1657,26 @@ function App() {
           </div>
         </div>
       </div>
+      <Show when={doc() && !state().focus}>
+        <footer class="status">
+          <button onClick={() => doc()?.text != null && save()}>
+            {dirty(doc())
+              ? "● Unsaved changes"
+              : doc()?.path
+                ? "✓ Saved"
+                : "Untitled"}
+          </button>
+          <div class="grow" />
+          <Show when={doc()?.text != null}>
+            <small>
+              {(doc()?.text?.match(/\S+/g)?.length || 0).toLocaleString()} words
+            </small>
+            <button onClick={() => popup("View")}>
+              {doc()?.encoding || "View options"}
+            </button>
+          </Show>
+        </footer>
+      </Show>
       <dialog
         ref={dialog}
         onCancel={() => setMenu("")}
@@ -1306,12 +1685,21 @@ function App() {
         }}
       >
         <div class="chooser">
+          <Show when={menu() === "Settings"}>
+            <h2>Settings</h2>
+          </Show>
           <div class="bar">
             {icon(Search)}
             <input
               ref={filter}
               value={query()}
-              placeholder={menu()}
+              placeholder={
+                menu() === "Search"
+                  ? "Search in folder"
+                  : menu() === "Quick open"
+                    ? "Find a file"
+                    : menu()
+              }
               aria-label={menu() || "Filter"}
               onInput={(e) => {
                 const q = e.target.value;
@@ -1330,7 +1718,7 @@ function App() {
                                 jump(h.line - 1);
                               },
                               FileText,
-                              fileName(h.path) + " · " + h.line,
+                              relativePath(h.path) + " · " + h.line,
                             ),
                           ),
                         );
@@ -1386,12 +1774,20 @@ function App() {
     </main>
   );
 }
-window.requestQuit = () => {
-  if (!s.tabs.some(dirty) || confirm("Discard unsaved changes and quit?"))
-    call("quit");
+window.requestQuit = async () => {
+  if (document.querySelector("dialog[open]")) return;
+  for (const d of s.tabs) if (!(await allowClose(d))) return;
+  remember();
+  update(true);
+  call("quit");
 };
 window.addEventListener("keydown", (e) => {
-  if (e.defaultPrevented || e.isComposing || dialog?.open) return;
+  if (
+    e.defaultPrevented ||
+    e.isComposing ||
+    document.querySelector("dialog[open]")
+  )
+    return;
   const k = e.key.toLowerCase(),
     d = current(),
     ctrl = e.ctrlKey || e.metaKey;
@@ -1402,7 +1798,7 @@ window.addEventListener("keydown", (e) => {
       .find((x) => x.label === label)
       ?.action();
   const shortcuts = {
-    cb: panel,
+    cb: () => (e.target === activeEditor() ? insert("**", "**") : panel),
     csl: () => {
       s.dark_mode = !s.dark_mode;
       update(true);
@@ -1410,7 +1806,7 @@ window.addEventListener("keydown", (e) => {
     cat: () => {
       if (closedTabs.length) open(closedTabs.pop());
     },
-    cf: () => (s.space.root_dir ? popup("Search") : popup("Quick open")),
+    cf: () => (d?.text != null ? popup("Find in file") : popup("Quick open")),
     cn: () => add(fresh()),
     ct: () => add(fresh()),
     co: () => open(),

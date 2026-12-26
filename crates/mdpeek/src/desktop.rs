@@ -45,6 +45,8 @@ pub fn run() -> Result<()> {
             tao::window::Icon::from_rgba(icon.into_raw(), w, h).ok()
         });
     let window = WindowBuilder::new()
+        .with_decorations(!cfg!(windows))
+        .with_min_inner_size(tao::dpi::LogicalSize::new(360., 300.))
         .with_window_icon(icon)
         .with_title("MDpeek")
         .with_inner_size(tao::dpi::LogicalSize::new(1200., 800.))
@@ -61,6 +63,11 @@ pub fn run() -> Result<()> {
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_ipc_handler(move |req| {
             let _ = proxy.send_event(Message::Request(req.into_body()));
+        })
+        .with_initialization_script(if cfg!(windows) {
+            "window.mdpeekWindows = true;"
+        } else {
+            "window.mdpeekWindows = false;"
         })
         .with_url(HOME);
     #[cfg(windows)]
@@ -118,6 +125,32 @@ pub fn run() -> Result<()> {
                     std::thread::spawn(move || {
                         let _ = tx.send_event(Message::Update(id, crate::updater::prepare()));
                     });
+                    return;
+                }
+                if msg["op"] == "window" {
+                    use tao::window::ResizeDirection::*;
+                    match msg["action"].as_str().unwrap_or("") {
+                        "minimize" => window.set_minimized(true),
+                        "maximize" => window.set_maximized(!window.is_maximized()),
+                        "drag" => {
+                            let _ = window.drag_window();
+                        }
+                        edge if !window.is_maximized() => {
+                            let direction = match edge {
+                                "n" => North,
+                                "e" => East,
+                                "s" => South,
+                                "w" => West,
+                                "ne" => NorthEast,
+                                "nw" => NorthWest,
+                                "se" => SouthEast,
+                                "sw" => SouthWest,
+                                _ => return,
+                            };
+                            let _ = window.drag_resize_window(direction);
+                        }
+                        _ => {}
+                    }
                     return;
                 }
                 if msg["op"] == "quit" {
@@ -522,6 +555,15 @@ impl Desktop {
                 self.files.insert(file.clone());
                 return self.read(file, 0);
             }
+            "compare" => {
+                ensure!(self.originals.contains_key(&path), "Unknown file");
+                let (disk, _) = text_file::read_text(&path)?;
+                let modified: chrono::DateTime<chrono::Local> =
+                    std::fs::metadata(&path)?.modified()?.into();
+                return Ok(
+                    json!({"disk":disk,"modified":modified.format("%Y-%m-%d %H:%M:%S").to_string()}),
+                );
+            }
             "save" => {
                 let format = self.originals.get(&path).map(|p| p.1).unwrap_or_default();
                 let dest = if m["as"] == true || path.as_os_str().is_empty() {
@@ -537,8 +579,10 @@ impl Desktop {
                         .originals
                         .get(&path)
                         .context("Open the document before saving")?;
+                    let disk = text_file::read_text(&path)?;
                     ensure!(
-                        &text_file::read_text(&path)? == original,
+                        &disk == original
+                            || (m["reviewed"].as_str() == Some(&disk.0) && disk.1 == original.1),
                         "File changed on disk. Reload or use Save As."
                     );
                     path
@@ -704,7 +748,15 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"\xef\xbb\xbfworld\r\n");
         std::fs::write(&path, "external edit").unwrap();
         assert!(app.request(&save).is_err());
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "external edit");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "external edit");
+        let review = app.request(&json!({"op":"compare","path":path})).unwrap();
+        assert_eq!(review["disk"], "external edit");
+        std::fs::write(&path, "second change").unwrap();
+        assert!(
+            app.request(&json!({"op":"save","path":path,"text":"draft","reviewed":review["disk"]}))
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "second change");
     }
 
     #[test]

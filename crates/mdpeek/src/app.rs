@@ -4388,9 +4388,13 @@ impl Mdpeek {
     fn render_tab_bar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let compact = width < px(380.);
         let tab_scroll = self.tab_scroll.clone();
-        let fit_tab = |width: Pixels| width.clamp(px(48.), px(216.));
-        let tab_width = fit_tab(tab_scroll.bounds().size.width);
         let count = self.space.documents.len();
+        let fit_tab = move |width: Pixels| {
+            // Reserve the underline variant's gap and scroll once labels get too short.
+            let share = width * (1. / count.max(1) as f32) - px(12.);
+            share.clamp(px(160.), px(360.)).min(width.max(px(48.)))
+        };
+        let tab_width = fit_tab(tab_scroll.bounds().size.width);
         let active = self.space.active;
         let tab_item = move |index: usize, count: usize, rtl| {
             if rtl {
@@ -4441,6 +4445,7 @@ impl Mdpeek {
                 .suffix(close)
         });
         let tabs = TabBar::new("documents")
+            .underline()
             .w_full()
             .min_w_0()
             .small()
