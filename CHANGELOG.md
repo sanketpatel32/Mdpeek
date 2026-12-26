@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.8.0] - 2026-12-26
+
+- Filter version history by date or size, compare a saved version with the current document, and open it as a separate copy.
+- Search backlinks and missing local links, then jump straight to the matching line.
+- Create and rename spaces or save a template with inline feedback on invalid and duplicate names.
+- Use Ctrl+G to see the available line range before jumping. Folder search now shows loading, empty and error messages.
+
 ## [4.7.0] - 2026-12-26
 
 - Find preferences by group in Settings and search keyboard shortcuts by name.

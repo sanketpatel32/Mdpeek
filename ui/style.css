@@ -394,7 +394,7 @@ header .grow {
 .decision.compare {
   width: min(1020px, 95vw);
 }
-.compare > div {
+.decision.compare > div {
   gap: 12px;
   align-items: stretch;
 }
@@ -974,4 +974,79 @@ dialog:has(.chooser[data-settings="true"]) {
 }
 .chooser section kbd {
   flex-shrink: 0;
+}
+.decision > input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  border-radius: 6px;
+}
+.decision > small:not(:empty) {
+  display: block;
+  margin-top: 8px;
+  color: var(--muted);
+}
+.decision.compare {
+  max-height: 82dvh;
+}
+.compare pre {
+  overflow: auto;
+  padding: 12px;
+  background: var(--soft);
+  border-radius: 6px;
+  user-select: text;
+}
+.report-heading > div {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 2px;
+}
+.report-heading small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+.report-heading > svg {
+  color: var(--accent);
+  margin-right: 6px;
+}
+.empty-results {
+  padding: 24px 14px;
+  text-align: center;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.empty-results strong {
+  color: var(--ink);
+}
+.empty-results p {
+  margin: 5px auto 0;
+  max-width: 38ch;
+}
+.chooser .location-result {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 10px;
+  height: auto;
+  padding: 9px 10px;
+}
+.location-result svg {
+  grid-row: span 2;
+}
+.location-result kbd {
+  margin: 0;
+  max-width: 100%;
+}
+@media (max-width: 600px) {
+  .decision.compare > div {
+    flex-direction: column;
+  }
+  .compare pre {
+    height: 18dvh;
+    margin: 6px 0;
+  }
 }

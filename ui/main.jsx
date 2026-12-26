@@ -294,7 +294,7 @@ function focusEditor() {
     if (!menu()) el.focus();
   }
 }
-function decision(title, detail, choices, columns) {
+function decision(title, detail, choices, columns, field) {
   return new Promise((resolve) => {
     const modal = document.createElement("dialog");
     modal.className = "decision";
@@ -302,6 +302,9 @@ function decision(title, detail, choices, columns) {
       p = document.createElement("p"),
       footer = document.createElement("footer");
     h.textContent = title;
+    modal.setAttribute("aria-label", title);
+    p.id = "decision-detail";
+    modal.setAttribute("aria-describedby", p.id);
     p.textContent = detail;
     modal.append(h, p);
     if (columns) {
@@ -324,13 +327,50 @@ function decision(title, detail, choices, columns) {
       b.onclick = () => modal.close(id);
       footer.append(b);
     }
+    if (field) {
+      const input = document.createElement("input");
+      input.setAttribute("aria-label", field.label);
+      input.value = field.value || "";
+      input.placeholder = field.label;
+      input.autofocus = true;
+      if (field.numeric) input.inputMode = "numeric";
+      const issue = document.createElement("small");
+      issue.setAttribute("role", "status");
+      issue.id = "decision-error";
+      input.setAttribute("aria-describedby", "decision-detail decision-error");
+      const submit = footer.lastElementChild;
+      const validate = () => {
+        const value = input.value.trim();
+        const error = value ? field.validate?.(value) : "";
+        issue.textContent = error || "";
+        input.setAttribute("aria-invalid", String(!!error));
+        submit.disabled = !value || !!error;
+      };
+      input.oninput = validate;
+      input.onkeydown = (e) => {
+        if (e.key === "Enter" && !e.isComposing) {
+          e.preventDefault();
+          submit.click();
+        }
+      };
+      submit.onclick = () => modal.close("accept");
+      validate();
+      modal.append(input, issue);
+    }
     modal.append(footer);
     document.querySelector("main").append(modal);
     modal.onclose = () => {
       modal.remove();
-      resolve(modal.returnValue);
+      resolve(
+        field
+          ? modal.returnValue === "accept"
+            ? modal.querySelector("input").value.trim()
+            : null
+          : modal.returnValue,
+      );
     };
     modal.showModal();
+    if (field) modal.querySelector("input").select();
   });
 }
 async function allowClose(d) {
@@ -631,7 +671,105 @@ function tabName(d) {
     ? parent + " · " + d.name
     : d.name;
 }
+function ask(title, detail, action, field) {
+  return decision(title, detail, [["accept", action]], null, field);
+}
+async function nameSpace(rename) {
+  const value = await ask(
+    rename ? "Rename space" : "New space",
+    rename
+      ? "Your tabs and folder will stay together."
+      : "Keep a separate set of tabs, a folder and terminals.",
+    rename ? "Rename" : "Create space",
+    {
+      label: "Space name",
+      value: rename ? s.space.name : "",
+      validate: (n) =>
+        [...s.other_spaces, ...(rename ? [] : [s.space])].some(
+          (x) => x.name.toLowerCase() === n.toLowerCase(),
+        )
+          ? "A space already uses this name."
+          : "",
+    },
+  );
+  if (!value) return;
+  if (rename) {
+    s.space.name = value;
+    update(true);
+  } else await changeSpace(emptySpace(value));
+}
+async function goToLine() {
+  const d = current();
+  if (d?.text == null) return;
+  const max = d.text.split("\n").length;
+  const n = await ask(
+    "Go to line",
+    "Enter a line number from 1 to " + max + ".",
+    "Go",
+    {
+      label: "Line number",
+      numeric: true,
+      validate: (v) =>
+        /^[0-9]+$/.test(v) && Number(v) > 0 && Number(v) <= max
+          ? ""
+          : "Choose a whole number from 1 to " + max + ".",
+    },
+  );
+  if (n && current() === d) jump(Number(n) - 1);
+}
+const reports = {
+  "Version history": [
+    History,
+    "No saved versions yet",
+    "Earlier copies appear here when you save changes with version history enabled.",
+  ],
+  Backlinks: [
+    FileText,
+    "No backlinks yet",
+    "No other Markdown files in this folder link to this document.",
+  ],
+  "Check links": [
+    Check,
+    "No broken local links",
+    "External websites aren’t checked.",
+  ],
+};
+const [reportStatus, setReportStatus] = createSignal("");
+let requestId = 0;
+async function loadResults(load) {
+  const id = ++requestId;
+  setResults([]);
+  setReportStatus("Loading…");
+  try {
+    const rows = await load();
+    if (id !== requestId) return;
+    setResults(rows);
+    setReportStatus("");
+  } catch (error) {
+    if (id === requestId)
+      setReportStatus(error.message || "Could not load results.");
+  }
+}
+function report(name, load) {
+  popup(name);
+  return loadResults(load);
+}
+function fileResults(hits) {
+  return hits.map((h) =>
+    option(
+      h.text,
+      async () => {
+        await open(h.path);
+        if (current()?.path === h.path) jump(h.line - 1);
+      },
+      FileText,
+      relativePath(h.path) + " · " + h.line,
+    ),
+  );
+}
 function popup(name) {
+  requestId++;
+  setReportStatus("");
   setMenu(name);
   setQuery("");
   setResults([]);
@@ -676,25 +814,8 @@ function actions(name) {
   if (name === "New") return newDocs;
   if (name === "Spaces")
     return [
-      run(
-        "New space",
-        () => {
-          const n = prompt("Space name")?.trim();
-          if (n) changeSpace(emptySpace(n));
-        },
-        Plus,
-      ),
-      run(
-        "Rename space",
-        () => {
-          const n = prompt("Space name", s.space.name)?.trim();
-          if (n) {
-            s.space.name = n;
-            update(true);
-          }
-        },
-        LayoutGrid,
-      ),
+      run("New space", () => nameSpace(false), Plus),
+      run("Rename space", () => nameSpace(true), Edit, s.space.name),
       ...s.other_spaces.map((x) =>
         run(
           x.name,
@@ -770,32 +891,41 @@ function actions(name) {
   ];
   if (d?.path && root)
     list.push(
-      run("Backlinks", async () => {
-        const hits = await call("backlinks", { root, path: d.path });
-        popup("History");
-        setResults(
-          hits.map((h) =>
-            run(
-              h.text,
-              async () => {
-                await open(h.path);
-                jump(h.line - 1);
-              },
-              FileText,
-              fileName(h.path),
-            ),
+      run(
+        "Backlinks",
+        () =>
+          report("Backlinks", async () =>
+            fileResults(await call("backlinks", { root, path: d.path })),
           ),
-        );
-      }),
+        FileText,
+      ),
     );
   if (blankDrawing(d)) list.unshift(run("Save", () => save(), Save, "Ctrl S"));
   if (d?.text != null) {
     list.push(
       run("Find in file", () => popup("Find in file"), Search, "Ctrl F"),
+      run("Go to line", goToLine, FileText, "Ctrl G"),
     );
     list.push(
       run("Save as template", async () => {
-        const name = prompt("Template name")?.trim();
+        const name = await ask(
+          "Save as template",
+          "Reuse this document from the New menu.",
+          "Save template",
+          {
+            label: "Template name",
+            validate: (n) =>
+              /[<>:"/\\|?*]|[. ]$/.test(n) ||
+              n.startsWith(".") ||
+              /\.(md|markdown|txt)$/i.test(n)
+                ? "Use a name without a file extension or special characters."
+                : s.templates.some(
+                      (t) => t.name.toLowerCase() === n.toLowerCase(),
+                    )
+                  ? "A template already uses this name."
+                  : "",
+          },
+        );
         if (!name) return;
         await call("snippet", { name, text: d.text });
         s.templates.push({ name, text: d.text });
@@ -865,12 +995,32 @@ function actions(name) {
         run(
           "Check links",
           async () => {
-            const issues = await call("links", {
-              path: d.path,
-              root,
-              text: d.text,
+            if (!d.path) {
+              const choice = await decision(
+                "Save before checking links?",
+                "MDpeek uses the document’s folder to find local files.",
+                [["save", "Save and check"]],
+              );
+              if (choice !== "save") return;
+              await save(false, d);
+              if (!d.path) return;
+            }
+            return report("Check links", async () => {
+              const issues = await call("links", {
+                path: d.path,
+                root,
+                text: d.text,
+              });
+              return issues.map((issue) => {
+                const [line, ...parts] = issue.split(" · ");
+                return run(
+                  parts.join(" · "),
+                  () => jump(Number(line.slice(5)) - 1),
+                  FileText,
+                  line,
+                );
+              });
             });
-            alert(issues.join("\n") || "No broken local links");
           },
           Check,
         ),
@@ -887,25 +1037,33 @@ function actions(name) {
         list.push(
           run(
             "Version history",
-            async () => {
-              const versions = await call("history", { path: d.path });
-              popup("History");
-              setResults(
-                versions.map((label, index) =>
+            () =>
+              report("Version history", async () => {
+                const versions = await call("history", { path: d.path });
+                return versions.map((label, index) =>
                   run(
                     label,
-                    async () =>
-                      add(
-                        fresh(
-                          await call("history", { path: d.path, index }),
-                          "Restored.md",
-                        ),
-                      ),
+                    async () => {
+                      const text = await call("history", {
+                        path: d.path,
+                        index,
+                      });
+                      const action = await decision(
+                        "Compare version",
+                        label,
+                        [["copy", "Open as copy"]],
+                        [
+                          ["Current document", d.text],
+                          ["Saved version", text],
+                        ],
+                      );
+                      if (action === "copy") add(fresh(text, "Restored.md"));
+                    },
                     History,
+                    "Compare",
                   ),
-                ),
-              );
-            },
+                );
+              }),
             History,
           ),
         );
@@ -1063,7 +1221,13 @@ function App() {
     state();
     const m = menu();
     if (!m || m === "Settings") return [];
-    if (m === "Search" || m === "History") return results();
+    if (m === "Search") return results();
+    if (reports[m])
+      return results().filter((o) =>
+        (o.label + " " + o.hint)
+          .toLowerCase()
+          .includes(query().trim().toLowerCase()),
+      );
     if (m === "Find in file") {
       const q = query().toLowerCase();
       if (!q) return [];
@@ -1698,6 +1862,16 @@ function App() {
         }}
       >
         <div class="chooser" data-settings={String(inSettings())}>
+          <Show when={reports[menu()]}>
+            <nav class="report-heading">
+              {icon(reports[menu()]?.[0] || FileText)}
+              <div>
+                <strong>{menu()}</strong>
+                <small>{doc()?.name}</small>
+              </div>
+              <Button name="Close" icon={X} click={dismiss} />
+            </nav>
+          </Show>
           <Show when={inSettings()}>
             <nav aria-label="Settings">
               <button
@@ -1789,6 +1963,9 @@ function App() {
               placeholder={
                 {
                   Search: "Search in folder",
+                  Backlinks: "Filter by file or text",
+                  "Version history": "Filter by date or size",
+                  "Check links": "Filter missing links",
                   Commands: "Search commands",
                   Shortcuts: "Search shortcuts",
                   New: "Choose a document type",
@@ -1800,29 +1977,25 @@ function App() {
                 const q = e.target.value;
                 setQuery(q);
                 if (menu() === "Search") {
-                  if (!q) return setResults([]);
-                  call("search", { root: s.space.root_dir, text: q }).then(
-                    (hits) => {
-                      if (query() === q)
-                        setResults(
-                          hits.map((h) =>
-                            option(
-                              h.text,
-                              async () => {
-                                await open(h.path);
-                                jump(h.line - 1);
-                              },
-                              FileText,
-                              relativePath(h.path) + " · " + h.line,
-                            ),
-                          ),
-                        );
-                    },
+                  if (q.trim().length < 2) {
+                    requestId++;
+                    setResults([]);
+                    setReportStatus("");
+                    return;
+                  }
+                  loadResults(async () =>
+                    fileResults(
+                      await call("search", { root: s.space.root_dir, text: q }),
+                    ),
                   );
                 }
               }}
               onKeyDown={(e) => {
-                if (e.key === "Enter") choose(options()[0]);
+                if (e.isComposing) return;
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  choose(options()[0]);
+                }
                 if (e.key === "ArrowDown") {
                   e.preventDefault();
                   dialog.querySelector("section button")?.focus();
@@ -1846,19 +2019,35 @@ function App() {
             <For
               each={options()}
               fallback={
-                <p>
-                  {menu() === "Search" && !query()
-                    ? "Type to search the current folder."
-                    : menu() === "Find in file" && !query()
-                      ? "Type to find text in this file."
-                      : menu() === "Quick open" && !query()
-                        ? "Open a file or folder to see it here."
-                        : "No matches"}
-                </p>
+                <div class="empty-results" role="status">
+                  {reportStatus() ||
+                    (reports[menu()] && !results().length ? (
+                      <>
+                        <strong>{reports[menu()]?.[1]}</strong>
+                        <p>{reports[menu()]?.[2]}</p>
+                      </>
+                    ) : menu() === "Search" && query().trim().length < 2 ? (
+                      "Enter at least two characters to search this folder."
+                    ) : menu() === "Find in file" && !query() ? (
+                      "Type to find text in this file."
+                    ) : menu() === "Quick open" && !query() ? (
+                      "Open a file or folder to see it here."
+                    ) : (
+                      "No matches. Try a different search."
+                    ))}
+                </div>
               }
             >
               {(o) => (
-                <button onClick={() => choose(o)}>
+                <button
+                  class={
+                    ["Backlinks", "Search", "Check links"].includes(menu())
+                      ? "location-result"
+                      : ""
+                  }
+                  title={o.hint ? o.label + " · " + o.hint : o.label}
+                  onClick={() => choose(o)}
+                >
                   {icon(o.glyph)}
                   <span>{o.label}</span>
                   {o.hint &&
@@ -1982,10 +2171,7 @@ window.addEventListener("keydown", (e) => {
       csenter: () => {
         focusMode("Edit");
       },
-      cg: () => {
-        const n = Number(prompt("Line number"));
-        if (n > 0) jump(n - 1);
-      },
+      cg: goToLine,
     });
   if (Object.hasOwn(shortcuts, combo)) {
     e.preventDefault();
