@@ -214,6 +214,18 @@ fn png(mut page: crate::pdf::PdfPage) -> Result<String> {
 }
 
 impl Desktop {
+    fn search_results(&mut self, hits: Vec<workspace::SearchMatch>) -> Value {
+        Value::Array(
+            hits.into_iter()
+                .map(|hit| {
+                    let result = json!({"path":hit.path,"line":hit.line,"text":hit.text});
+                    self.files.insert(hit.path);
+                    result
+                })
+                .collect(),
+        )
+    }
+
     fn read(&mut self, path: PathBuf, index: usize) -> Result<Value> {
         ensure!(self.files.contains(&path), "Choose the file first");
         let kind = DocumentKind::from_path(&path);
@@ -332,12 +344,7 @@ impl Desktop {
                     &HashMap::new(),
                     200,
                 );
-                self.files.extend(hits.iter().map(|h| h.path.clone()));
-                return Ok(json!(
-                    hits.iter()
-                        .map(|h| json!({"path":h.path,"line":h.line,"text":h.text}))
-                        .collect::<Vec<_>>()
-                ));
+                return Ok(self.search_results(hits));
             }
             "snippet" => {
                 crate::templates::save_template(m["name"].as_str().context("Enter a name")?, text)?;
@@ -519,12 +526,7 @@ impl Desktop {
             }
             "search" => {
                 let hits = workspace::search_files(&root.context("No folder")?, text, 200);
-                self.files.extend(hits.iter().map(|h| h.path.clone()));
-                return Ok(json!(
-                    hits.iter()
-                        .map(|h| json!({"path":h.path,"line":h.line,"text":h.text}))
-                        .collect::<Vec<_>>()
-                ));
+                return Ok(self.search_results(hits));
             }
             "open" => {
                 if let Some(file) = rfd::FileDialog::new().pick_file() {
@@ -735,6 +737,28 @@ fn image_uri(path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::{Desktop, json};
+
+    #[test]
+    fn search_allows_opening_only_matching_files_in_selected_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("match.md");
+        let other = dir.path().join("other.md");
+        std::fs::write(&path, "first\nneedle").unwrap();
+        std::fs::write(&other, "unrelated").unwrap();
+        let mut app = Desktop::default();
+        let search = json!({"op":"search","root":dir.path(),"text":"needle"});
+        assert!(app.request(&search).is_err());
+        app.roots.insert(dir.path().to_owned());
+        assert_eq!(
+            app.request(&search).unwrap(),
+            json!([{"path":path,"line":2,"text":"needle"}])
+        );
+        assert!(app.request(&json!({"op":"read","path":other})).is_err());
+        assert_eq!(
+            app.request(&json!({"op":"read","path":path})).unwrap()["text"],
+            "first\nneedle"
+        );
+    }
 
     #[test]
     fn bridge_preserves_text_format_and_rejects_conflicts() {

@@ -6,7 +6,7 @@ use gpui_kit::{
         WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{Input, InputState},
         scroll::{ScrollableElement as _, ScrollbarAxis},
         v_flex,
     },
@@ -223,7 +223,6 @@ impl PdfView {
             return;
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Page number"));
-        let focus = input.focus_handle(cx);
         let invalid = Rc::new(Cell::new(false));
         let submit = {
             let invalid = invalid.clone();
@@ -245,27 +244,15 @@ impl PdfView {
                 window.defer(cx, move |window, cx| focus.focus(window, cx));
             }
         };
-        cx.subscribe_in(&input, window, {
-            let submit = submit.clone();
-            move |this, input, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    submit(this, input.read(cx).value(), window, cx);
-                }
-            }
-        })
-        .detach();
-        let owner = cx.weak_entity();
+        let submit = crate::dialogs::dialog_submit(&input, window, cx, submit);
         window.open_dialog(cx, move |dialog, _, _| {
             let input = input.clone();
-            let owner = owner.clone();
             let submit = submit.clone();
             let invalid = invalid.clone();
             dialog
                 .title("Go to page")
                 .w(px(280.))
                 .content(move |content, _, cx| {
-                    let field = input.clone();
-                    let owner = owner.clone();
                     let submit = submit.clone();
                     let invalid = invalid.get();
                     content.child(
@@ -298,18 +285,12 @@ impl PdfView {
                                         Button::new("confirm-pdf-page")
                                             .primary()
                                             .label("Go")
-                                            .on_click(move |_, window, cx| {
-                                                let value = field.read(cx).value();
-                                                _ = owner.update(cx, |this, cx| {
-                                                    submit(this, value, window, cx);
-                                                });
-                                            }),
+                                            .on_click(move |_, window, cx| submit(window, cx)),
                                     ),
                             ),
                     )
                 })
         });
-        window.defer(cx, move |window, cx| focus.focus(window, cx));
     }
 
     // Replace only the raster. Keep the scroll position, annotation space and current
@@ -494,7 +475,6 @@ impl PdfView {
     fn open_note(&mut self, at: (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
         let index = self.page_index;
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Write a note…"));
-        let focus = input.focus_handle(cx);
         let submit = move |this: &mut Self,
                            value: SharedString,
                            window: &mut Window,
@@ -512,57 +492,15 @@ impl PdfView {
                 );
             }
         };
-        cx.subscribe_in(
-            &input,
+        crate::dialogs::text_prompt(
+            input,
+            "Add note",
+            "Note text",
+            "Add note",
             window,
-            move |this, input, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    submit(this, input.read(cx).value(), window, cx);
-                }
-            },
-        )
-        .detach();
-        let owner = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let input = input.clone();
-            let owner = owner.clone();
-            dialog
-                .title("Add note")
-                .w(px(360.))
-                .content(move |content, _, _| {
-                    let field = input.clone();
-                    let owner = owner.clone();
-                    content.child(
-                        v_flex()
-                            .p_4()
-                            .gap_3()
-                            .child(Input::new(&input).aria_label("Note text"))
-                            .child(
-                                h_flex()
-                                    .justify_end()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("cancel-pdf-note")
-                                            .outline()
-                                            .label("Cancel")
-                                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                                    )
-                                    .child(
-                                        Button::new("add-pdf-note")
-                                            .primary()
-                                            .label("Add note")
-                                            .on_click(move |_, window, cx| {
-                                                let value = field.read(cx).value();
-                                                _ = owner.update(cx, |this, cx| {
-                                                    submit(this, value, window, cx)
-                                                });
-                                            }),
-                                    ),
-                            ),
-                    )
-                })
-        });
-        window.defer(cx, move |window, cx| focus.focus(window, cx));
+            cx,
+            submit,
+        );
     }
 
     fn page_marks(&self) -> &[Annotation] {

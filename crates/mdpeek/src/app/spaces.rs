@@ -1,4 +1,4 @@
-use gpui_kit::component::{input::InputEvent, menu::PopupMenuItem};
+use gpui_kit::component::menu::PopupMenuItem;
 
 use super::*;
 use crate::{
@@ -234,59 +234,15 @@ impl Mdpeek {
             this.persist(cx);
             cx.notify();
         };
-        cx.subscribe_in(&input, window, {
-            let submit = submit.clone();
-            move |this, input, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    submit(this, input.read(cx).value(), window, cx);
-                }
-            }
-        })
-        .detach();
-        let owner = cx.weak_entity();
-        let focus = input.focus_handle(cx);
-        window.open_dialog(cx, move |dialog, _, _| {
-            let owner = owner.clone();
-            let input = input.clone();
-            let submit = submit.clone();
-            dialog
-                .title(if create { "New Space" } else { "Rename Space" })
-                .w(px(360.))
-                .content(move |content, _, _| {
-                    let owner = owner.clone();
-                    let field = input.clone();
-                    let submit = submit.clone();
-                    content.child(
-                        v_flex()
-                            .gap_3()
-                            .p_4()
-                            .child(Input::new(&input).aria_label("Space name"))
-                            .child(
-                                h_flex()
-                                    .justify_end()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("space-cancel")
-                                            .outline()
-                                            .label("Cancel")
-                                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                                    )
-                                    .child(
-                                        Button::new("space-submit")
-                                            .primary()
-                                            .label(if create { "Create" } else { "Rename" })
-                                            .on_click(move |_, window, cx| {
-                                                let value = field.read(cx).value();
-                                                _ = owner.update(cx, |this, cx| {
-                                                    submit(this, value, window, cx)
-                                                });
-                                            }),
-                                    ),
-                            ),
-                    )
-                })
-        });
-        window.defer(cx, move |window, cx| focus.focus(window, cx));
+        crate::dialogs::text_prompt(
+            input,
+            if create { "New Space" } else { "Rename Space" },
+            "Space name",
+            if create { "Create" } else { "Rename" },
+            window,
+            cx,
+            submit,
+        );
     }
 
     fn remove_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {

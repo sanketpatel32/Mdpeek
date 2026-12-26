@@ -481,6 +481,11 @@ async function save(as = false, d = current(), reviewed) {
   if (!d || (d.text == null && !blankDrawing(d)) || d.saving) return;
   clearTimeout(d.saveTimer);
   d.saving = true;
+  // Await each retry before finally releases the document for another save.
+  const retry = (copy, disk) => {
+    d.saving = false;
+    return save(copy, d, disk);
+  };
   const text = d.text;
   try {
     const result = blankDrawing(d)
@@ -512,10 +517,7 @@ async function save(as = false, d = current(), reviewed) {
       const action = await decision("Could not save " + d.name, error.message, [
         ["copy", "Save a copy"],
       ]);
-      if (action === "copy") {
-        d.saving = false;
-        return save(true, d);
-      }
+      if (action === "copy") return await retry(true);
       return;
     }
     const { disk, modified } = await call("compare", { path: d.path });
@@ -545,18 +547,19 @@ async function save(as = false, d = current(), reviewed) {
         : choice;
     if (d.text !== text)
       return notify("The draft has changed. Save again to review it.");
-    d.saving = false;
-    if (action === "copy") return save(true, d);
+    if (action === "copy") return await retry(true);
     if (
       action === "overwrite" &&
       confirm("Replace the file on disk with your edits?")
     )
-      return save(false, d, disk);
+      return await retry(false, disk);
     if (
       action === "reload" &&
       confirm("Discard your unsaved changes and reload the file?")
     ) {
       const data = await call("read", { path: d.path });
+      if (d.text !== text)
+        return notify("The draft has changed. Reload cancelled.");
       Object.assign(d, data, { saved: data.text });
       update();
     }

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::editor_ops::EditResult;
+use crate::editor_ops::{EditResult, line_range, replace_range, selection};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransformOperation {
@@ -15,30 +15,8 @@ pub enum TransformOperation {
 }
 
 fn replace(text: &str, start: usize, end: usize, replacement: String) -> EditResult {
-    let mut output = String::with_capacity(text.len() + replacement.len());
-    output.push_str(&text[..start]);
-    output.push_str(&replacement);
-    output.push_str(&text[end..]);
-    EditResult {
-        text: output,
-        start,
-        end: start + replacement.len(),
-    }
-}
-
-fn line_range(text: &str, start: usize, end: usize) -> (usize, usize) {
-    let start = start.min(end).min(text.len());
-    let end = end.max(start).min(text.len());
-    let line_start = text[..start].rfind('\n').map_or(0, |index| index + 1);
-    let effective_end = if end > start && end > 0 && text.as_bytes()[end - 1] == b'\n' {
-        end - 1
-    } else {
-        end
-    };
-    let line_end = text[effective_end..]
-        .find('\n')
-        .map_or(text.len(), |index| effective_end + index);
-    (line_start, line_end)
+    let len = replacement.len();
+    replace_range(text, start, end, replacement, 0, len)
 }
 
 fn sort_lines(text: &str, start: usize, end: usize, ascending: bool) -> EditResult {
@@ -222,8 +200,7 @@ pub fn apply_transform(
     end: usize,
     operation: TransformOperation,
 ) -> EditResult {
-    let start = start.min(end).min(text.len());
-    let end = end.max(start).min(text.len());
+    let (start, end) = selection(text, start, end);
     match operation {
         TransformOperation::SortAscending => sort_lines(text, start, end, true),
         TransformOperation::SortDescending => sort_lines(text, start, end, false),
@@ -253,6 +230,12 @@ pub fn apply_transform(
 #[cfg(test)]
 mod tests {
     use super::{TransformOperation, apply_transform, markdown_headings, table_of_contents};
+
+    #[test]
+    fn backward_sort_excludes_the_next_line() {
+        let edit = apply_transform("z\nb\na", 4, 0, TransformOperation::SortAscending);
+        assert_eq!(edit.text, "b\nz\na");
+    }
 
     #[test]
     fn sorts_selected_lines_case_insensitively() {

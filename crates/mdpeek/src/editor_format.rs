@@ -1,4 +1,4 @@
-use crate::editor_ops::EditResult;
+use crate::editor_ops::{EditResult, line_range, replace_range, selection};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FormatOperation {
@@ -27,25 +27,6 @@ fn selected_or_placeholder<'a>(
         placeholder.to_string()
     } else {
         selected.to_string()
-    }
-}
-
-fn replace_range(
-    text: &str,
-    start: usize,
-    end: usize,
-    replacement: String,
-    selection_offset: usize,
-    selection_len: usize,
-) -> EditResult {
-    let mut output = String::with_capacity(text.len() + replacement.len());
-    output.push_str(&text[..start]);
-    output.push_str(&replacement);
-    output.push_str(&text[end..]);
-    EditResult {
-        text: output,
-        start: start + selection_offset,
-        end: start + selection_offset + selection_len,
     }
 }
 
@@ -84,21 +65,8 @@ fn toggle_inline(
     )
 }
 
-fn line_boundaries(text: &str, start: usize, end: usize) -> (usize, usize) {
-    let line_start = text[..start].rfind('\n').map_or(0, |index| index + 1);
-    let effective_end = if end > start && end > 0 && text.as_bytes()[end - 1] == b'\n' {
-        end - 1
-    } else {
-        end
-    };
-    let line_end = text[effective_end..]
-        .find('\n')
-        .map_or(text.len(), |index| effective_end + index);
-    (line_start, line_end)
-}
-
 fn prefix_lines(text: &str, start: usize, end: usize, operation: FormatOperation) -> EditResult {
-    let (line_start, line_end) = line_boundaries(text, start, end);
+    let (line_start, line_end) = line_range(text, start, end);
     let block = &text[line_start..line_end];
     let lines = block.split('\n').collect::<Vec<_>>();
     let prefix_for = |index: usize| match operation {
@@ -141,30 +109,12 @@ fn prefix_lines(text: &str, start: usize, end: usize, operation: FormatOperation
         })
         .collect::<Vec<_>>()
         .join("\n");
-    replace_range(
-        text,
-        line_start,
-        line_end,
-        replacement.clone(),
-        replacement.len(),
-        0,
-    )
+    let len = replacement.len();
+    replace_range(text, line_start, line_end, replacement, len, 0)
 }
 
 fn block_insert(text: &str, start: usize, end: usize, block: &str) -> EditResult {
-    let cursor = start + block.len();
-    replace_range(text, start, end, block.to_string(), block.len(), 0).with_cursor(cursor)
-}
-
-trait CursorEdit {
-    fn with_cursor(self, cursor: usize) -> Self;
-}
-impl CursorEdit for EditResult {
-    fn with_cursor(mut self, cursor: usize) -> Self {
-        self.start = cursor;
-        self.end = cursor;
-        self
-    }
+    replace_range(text, start, end, block.to_owned(), block.len(), 0)
 }
 
 pub fn apply_format(
@@ -173,8 +123,7 @@ pub fn apply_format(
     end: usize,
     operation: FormatOperation,
 ) -> EditResult {
-    let start = start.min(end).min(text.len());
-    let end = end.max(start).min(text.len());
+    let (start, end) = selection(text, start, end);
     match operation {
         FormatOperation::Bold => toggle_inline(text, start, end, "**", "bold text"),
         FormatOperation::Italic => toggle_inline(text, start, end, "*", "italic text"),
@@ -226,6 +175,12 @@ pub fn apply_format(
 #[cfg(test)]
 mod tests {
     use super::{FormatOperation, apply_format};
+
+    #[test]
+    fn bold_handles_backward_utf8_selection() {
+        let edit = apply_format("a\u{e9}z", 3, 2, FormatOperation::Bold);
+        assert_eq!(edit.text, "a**\u{e9}**z");
+    }
 
     #[test]
     fn bold_wraps_and_unwraps_selection() {

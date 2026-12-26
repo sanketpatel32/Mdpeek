@@ -47,18 +47,22 @@ fn build_items_inner(
                 return None;
             }
 
+            let kind = entry.file_type().ok()?;
+            if !kind.is_file() && !kind.is_dir() {
+                return None;
+            }
             let path = entry.path();
             let name = path.file_name()?.to_str()?.to_string();
             if name.starts_with('.') && name != ".env" {
                 return None;
             }
-            if path.is_dir() && SKIPPED_DIRECTORIES.contains(&name.as_str()) {
+            if kind.is_dir() && SKIPPED_DIRECTORIES.contains(&name.as_str()) {
                 return None;
             }
 
             *remaining = remaining.saturating_sub(1);
             let id = file_tree_id(root, &path);
-            if path.is_dir() {
+            if kind.is_dir() {
                 let children = build_items_inner(root, &path, depth + 1, remaining);
                 Some(TreeItem::new(id, name).children(children))
             } else {
@@ -104,14 +108,17 @@ fn collect_files_inner(path: &Path, depth: usize, limit: usize, files: &mut Vec<
         if files.len() >= limit {
             return;
         }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         let name = entry.file_name();
         let name = name.to_string_lossy();
         let path = entry.path();
-        if path.is_dir() {
+        if kind.is_dir() {
             if !SKIPPED_DIRECTORIES.contains(&name.as_ref()) {
                 collect_files_inner(&path, depth + 1, limit, files);
             }
-        } else {
+        } else if kind.is_file() {
             files.push(path);
         }
     }
@@ -392,6 +399,23 @@ pub fn write_file_atomically(path: &Path, contents: impl AsRef<[u8]>) -> std::io
 #[cfg(test)]
 mod replacement_tests {
     use super::{apply_replacements, collect_workspace_tasks};
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_skips_symlink_loops_and_files_outside_the_root() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let file = root.path().join("note.md");
+        let outside = other.path().join("other.md");
+        std::fs::write(&file, "inside").unwrap();
+        std::fs::write(&outside, "outside").unwrap();
+        symlink(root.path(), root.path().join("loop")).unwrap();
+        symlink(other.path(), root.path().join("linked")).unwrap();
+        symlink(outside, root.path().join("file.md")).unwrap();
+        assert_eq!(super::collect_files(root.path(), 100), vec![file]);
+        assert_eq!(super::build_file_items(root.path()).len(), 1);
+    }
 
     #[test]
     fn workspace_inboxes_use_open_buffer_text_and_offsets_instead_of_disk() {

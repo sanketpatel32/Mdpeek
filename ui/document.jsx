@@ -162,6 +162,32 @@ export function Preview(p) {
     />
   );
 }
+function PageControls(p) {
+  return (
+    <>
+      {p.doc.count > 1 && (
+        <>
+          <button
+            aria-label={p.doc.sheet ? "Previous sheet" : "Previous page"}
+            disabled={!p.doc.index}
+            onClick={() => p.page(-1)}
+          >
+            ‹
+          </button>
+          {p.doc.sheet || p.doc.index + 1} / {p.doc.count}
+          <button
+            aria-label={p.doc.sheet ? "Next sheet" : "Next page"}
+            disabled={p.doc.index + 1 >= p.doc.count}
+            onClick={() => p.page(1)}
+          >
+            ›
+          </button>
+        </>
+      )}
+    </>
+  );
+}
+
 export function Media(p) {
   let canvas,
     overlay,
@@ -277,20 +303,7 @@ export function Media(p) {
             <button onClick={() => p.page(0)}>Refresh</button>
           </>
         )}
-        {p.doc.count > 1 && (
-          <>
-            <button disabled={!p.doc.index} onClick={() => p.page(-1)}>
-              ‹
-            </button>
-            {p.doc.sheet || p.doc.index + 1} / {p.doc.count}
-            <button
-              disabled={p.doc.index + 1 >= p.doc.count}
-              onClick={() => p.page(1)}
-            >
-              ›
-            </button>
-          </>
-        )}
+        <PageControls doc={p.doc} page={p.page} />
         {p.doc.kind === "Pdf" && (
           <>
             <For each={["Ink", "Highlight", "Note"]}>
@@ -382,20 +395,7 @@ export function Grid(p) {
   return (
     <section class="media">
       <div class="bar">
-        {p.doc.count > 1 && (
-          <>
-            <button disabled={!p.doc.index} onClick={() => p.page(-1)}>
-              ‹
-            </button>
-            {p.doc.sheet}
-            <button
-              disabled={p.doc.index + 1 >= p.doc.count}
-              onClick={() => p.page(1)}
-            >
-              ›
-            </button>
-          </>
-        )}
+        <PageControls doc={p.doc} page={p.page} />
         {p.doc.rows.length} of {p.doc.dimensions[0]} rows ·{" "}
         {p.doc.rows[0]?.length || 0} of {p.doc.dimensions[1]} columns
       </div>

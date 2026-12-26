@@ -4,6 +4,7 @@ mod annotation;
 mod app;
 mod completion;
 mod desktop;
+mod dialogs;
 mod document;
 mod drawing;
 mod drawing_agent;

@@ -5,11 +5,36 @@ pub struct EditResult {
     pub end: usize,
 }
 
-fn line_range(text: &str, start: usize, end: usize) -> (usize, usize) {
-    let start = start.min(end).min(text.len());
-    let end = end.max(start).min(text.len());
+pub(crate) fn replace_range(
+    text: &str,
+    start: usize,
+    end: usize,
+    replacement: String,
+    selection_offset: usize,
+    selection_len: usize,
+) -> EditResult {
+    let mut output = String::with_capacity(text.len() + replacement.len());
+    output.push_str(&text[..start]);
+    output.push_str(&replacement);
+    output.push_str(&text[end..]);
+    EditResult {
+        text: output,
+        start: start + selection_offset,
+        end: start + selection_offset + selection_len,
+    }
+}
+
+pub(crate) fn selection(text: &str, start: usize, end: usize) -> (usize, usize) {
+    (
+        text.floor_char_boundary(start.min(end)),
+        text.floor_char_boundary(start.max(end)),
+    )
+}
+
+pub(crate) fn line_range(text: &str, start: usize, end: usize) -> (usize, usize) {
+    let (start, end) = selection(text, start, end);
     let line_start = text[..start].rfind('\n').map_or(0, |index| index + 1);
-    let effective_end = if end != start && end > 0 && text.as_bytes()[end - 1] == b'\n' {
+    let effective_end = if end > start && text.as_bytes()[end - 1] == b'\n' {
         end - 1
     } else {
         end
@@ -39,6 +64,7 @@ pub fn duplicate_lines(text: &str, start: usize, end: usize) -> EditResult {
 
 pub fn move_lines(text: &str, start: usize, end: usize, upward: bool) -> EditResult {
     let (line_start, line_end) = line_range(text, start, end);
+    let (start, end) = selection(text, start, end);
     if upward {
         if line_start == 0 {
             return unchanged(text, start, end);
@@ -74,14 +100,14 @@ pub fn move_lines(text: &str, start: usize, end: usize, upward: bool) -> EditRes
         let shift = below.len() + 1;
         EditResult {
             text: output,
-            start: start + shift,
-            end: end + shift,
+            start: (start + shift).min(text.len()),
+            end: (end + shift).min(text.len()),
         }
     }
 }
 
 pub fn join_line(text: &str, position: usize) -> EditResult {
-    let position = position.min(text.len());
+    let position = text.floor_char_boundary(position);
     let Some(line_end) = text[position..].find('\n').map(|index| position + index) else {
         return unchanged(text, position, position);
     };
@@ -139,6 +165,20 @@ fn unchanged(text: &str, start: usize, end: usize) -> EditResult {
 #[cfg(test)]
 mod tests {
     use super::{duplicate_lines, join_line, line_start_offset, move_lines};
+
+    #[test]
+    fn backward_selection_includes_each_touched_line() {
+        let edit = duplicate_lines("a\nb\nc", 4, 0);
+        assert_eq!(edit.text, "a\nb\na\nb\nc");
+        assert_eq!(&edit.text[edit.start..edit.end], "a\nb");
+    }
+
+    #[test]
+    fn moving_a_line_with_its_newline_to_eof_keeps_selection_in_bounds() {
+        let edit = move_lines("a\nlast", 0, 2, false);
+        assert_eq!(edit.text, "last\na");
+        assert_eq!(&edit.text[edit.start..edit.end], "a");
+    }
 
     #[test]
     fn duplicate_line_moves_selection_to_copy() {
