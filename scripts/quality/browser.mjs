@@ -135,6 +135,12 @@ try {
       await page.getByRole("button", { name: "Whole word" }).click();
       await page.getByText("2 matches", { exact: true }).waitFor();
       await page.keyboard.press("Escape");
+      await page.mouse.move(0, 0);
+      await page.screenshot({
+        path: "quality-results/" + colorScheme + "-" + width + "-editor.png",
+        caret: "hide",
+        animations: "disabled",
+      });
       await page.keyboard.press("Control+,");
       const settings = page.getByRole("dialog", { name: "Settings" });
       await settings.waitFor();
@@ -247,6 +253,24 @@ try {
               err.message + " " + (await page.locator("body").innerText()),
             );
           });
+        assert.equal(await source.inputValue(), "# WRITING\n\nNOTE NOTE NOTES");
+        await command(page, "Manage text extensions");
+        await page
+          .getByLabel("Extension JSON")
+          .fill(
+            JSON.stringify({
+              name: "Read only",
+              permissions: ["read-selection"],
+              code: 'return {document:"denied"};',
+            }),
+          );
+        await page.getByText("Review permissions", { exact: true }).click();
+        await page.getByText("Allow and install", { exact: true }).click();
+        await page.keyboard.press("Escape");
+        await command(page, "Extension · Read only");
+        await page
+          .getByText("Extension permission denied.", { exact: true })
+          .waitFor();
         assert.equal(await source.inputValue(), "# WRITING\n\nNOTE NOTE NOTES");
         await command(page, "Print preview");
         await page.getByLabel("Preset name").fill("Draft");

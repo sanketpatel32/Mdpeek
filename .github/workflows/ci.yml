@@ -94,9 +94,10 @@ jobs:
           cargo llvm-cov --locked -p mdpeek --json --summary-only --output-path coverage.json
           node scripts/quality/coverage.mjs native coverage.json
           docker run -d --name inference -p 127.0.0.1:11434:11434 ollama/ollama
-          curl --retry 8 --retry-connrefused --fail http://127.0.0.1:11434/
-          docker exec inference ollama pull smollm2:135m
-          cargo llvm-cov --locked -p mdpeek --no-report -- assistant::tests::live_chat --ignored --exact
+          curl --retry 10 --retry-all-errors --retry-delay 2 --fail http://127.0.0.1:11434/
+          docker exec inference ollama pull smollm2:135m || docker exec inference ollama pull smollm2:135m
+          cargo llvm-cov --locked -p mdpeek --no-report -- assistant::tests::live_chat --ignored --exact | tee inference-result.txt
+          grep -F "test assistant::tests::live_chat ... ok" inference-result.txt
           docker rm -f inference
       - uses: actions/upload-artifact@v7
         if: always() && runner.os == 'Linux'

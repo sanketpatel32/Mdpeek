@@ -924,7 +924,7 @@ dialog:has(.chooser[data-settings="true"]) {
   line-height: 1.4;
 }
 .preferences select {
-  width: 118px;
+  width: min(148px, 52%);
   padding: 4px 8px;
   background: var(--soft);
   border: 1px solid var(--muted);
