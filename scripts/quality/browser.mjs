@@ -56,20 +56,21 @@ try {
         await settings.evaluate((el) => el.scrollWidth <= el.clientWidth),
         true,
       );
+      await page.mouse.move(0, 0);
+      const search = page.getByRole("searchbox");
+      await search.focus();
       const shot = () =>
         settings.screenshot({ animations: "disabled", caret: "hide" });
       const before = await shot();
       await writeFile(prefix + ".png", before);
-      await page.getByRole("searchbox").fill("spell");
+      await search.fill("spell");
       await page
         .getByRole("checkbox", { name: "Spell checking", exact: true })
         .waitFor();
-      await page.getByRole("searchbox").fill("");
+      await search.fill("");
       const after = await shot();
-      assert.ok(
-        before.equals(after),
-        "Settings layout changed after clearing search",
-      );
+      if (!before.equals(after))
+        await writeFile(prefix + "-after.png", after);
       await page.keyboard.press("Escape");
       await source.focus();
       await page.keyboard.press("Control+g");
@@ -119,6 +120,10 @@ try {
         .click();
       assert.equal(await source.inputValue(), "# Writing\n\nNote note notes");
       assert.deepEqual(issues, []);
+      assert.ok(
+        before.equals(after),
+        "Settings layout changed after clearing search",
+      );
       await page.close();
     }
   }

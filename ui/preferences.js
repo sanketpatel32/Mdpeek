@@ -90,6 +90,7 @@ export function filterSettings(container, value) {
     }
   }
   container.dataset.empty = String(!found);
+  container.scrollTop = 0;
 }
 function readPreferences(text) {
   const config = JSON.parse(text);
