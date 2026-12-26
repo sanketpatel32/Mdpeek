@@ -1,3 +1,5 @@
+import { pdfNavigator } from "./viewer-tools.js";
+import { columnLabel, sortOrder } from "./sheet.js";
 import { createSignal, createEffect, For, onCleanup } from "solid-js";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
@@ -301,11 +303,51 @@ export function Media(p) {
               Copy MCP config
             </button>
             <button onClick={() => p.page(0)}>Refresh</button>
+            <button
+              onClick={async () => {
+                await navigator.clipboard.writeText(
+                  "![" + p.doc.name + "](" + p.doc.image + ")",
+                );
+                p.notify("Drawing copied as a Markdown image");
+              }}
+            >
+              Copy embed
+            </button>
+            <button
+              onClick={async () => {
+                const image = new Image();
+                image.src = p.doc.image;
+                await image.decode();
+                const output = document.createElement("canvas");
+                output.width = image.naturalWidth;
+                output.height = image.naturalHeight;
+                output.getContext("2d").drawImage(image, 0, 0);
+                if (
+                  await call("exportPng", {
+                    path: p.doc.path,
+                    text: output.toDataURL("image/png").split(",")[1],
+                  })
+                )
+                  p.notify("Drawing exported");
+              }}
+            >
+              Export PNG
+            </button>
           </>
         )}
         <PageControls doc={p.doc} page={p.page} />
         {p.doc.kind === "Pdf" && (
           <>
+            <button
+              onClick={() =>
+                pdfNavigator(p.doc, p.page, () => {
+                  paint();
+                  p.changed();
+                })
+              }
+            >
+              Pages and notes
+            </button>
             <For each={["Ink", "Highlight", "Note"]}>
               {(t) => (
                 <button
@@ -392,6 +434,23 @@ export function Media(p) {
   );
 }
 export function Grid(p) {
+  const [order, setOrder] = createSignal(null);
+  const rows = () =>
+    order()?.data === p.doc.rows
+      ? order().indices.map((i) => p.doc.rows[i])
+      : p.doc.rows;
+  const sort = (c) => {
+    const direction =
+      order()?.column === c && order().direction === "ascending"
+        ? "descending"
+        : "ascending";
+    setOrder({
+      data: p.doc.rows,
+      column: c,
+      direction,
+      indices: sortOrder(p.doc.rows, c, direction),
+    });
+  };
   return (
     <section class="media">
       <div class="bar">
@@ -400,12 +459,42 @@ export function Grid(p) {
         {p.doc.rows[0]?.length || 0} of {p.doc.dimensions[1]} columns
       </div>
       <div class="media-scroll">
+        <button onClick={() => setOrder(null)}>Original order</button>
         <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <For each={p.doc.rows[0] || []}>
+                {(_, i) => (
+                  <th
+                    aria-sort={
+                      order()?.data === p.doc.rows && order()?.column === i()
+                        ? order().direction
+                        : "none"
+                    }
+                  >
+                    <button onClick={() => sort(i())}>
+                      {columnLabel(i())}
+                      {order()?.data === p.doc.rows && order()?.column === i()
+                        ? order().direction === "ascending"
+                          ? " ↓"
+                          : " ↑"
+                        : ""}
+                    </button>
+                  </th>
+                )}
+              </For>
+            </tr>
+          </thead>
           <tbody>
-            <For each={p.doc.rows}>
+            <For each={rows()}>
               {(row, i) => (
                 <tr>
-                  <th>{i() + 1}</th>
+                  <th>
+                    {(order()?.data === p.doc.rows
+                      ? order().indices[i()]
+                      : i()) + 1}
+                  </th>
                   <For each={row}>{(cell) => <td>{cell}</td>}</For>
                 </tr>
               )}

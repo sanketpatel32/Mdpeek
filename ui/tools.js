@@ -21,7 +21,7 @@ export function tool(title) {
   document.querySelector("main").append(modal);
   return modal;
 }
-export function review(before, after, title, accept, apply) {
+export function review(before, after, title, accept, apply, restore) {
   const modal = tool(title);
   const { start, removed, added } = changedLines(before, after);
   const changes = element("div", null, { className: "changes" });
@@ -50,6 +50,41 @@ export function review(before, after, title, accept, apply) {
     button("Cancel", () => modal.close()),
     ok,
   );
+  if (restore && before !== after) {
+    const chunks = after.split(/\n{2,}/);
+    const select = element("select", null, {
+      ariaLabel: "Paragraph to restore",
+    });
+    chunks.forEach((chunk, i) =>
+      select.append(
+        element("option", i + 1 + " · " + chunk.slice(0, 68), {
+          value: String(i),
+        }),
+      ),
+    );
+    const bar = element("div", null, { className: "tool-actions" });
+    bar.append(
+      select,
+      button("Restore paragraph…", () => {
+        const i = Number(select.value),
+          parts = before.split(/(\n{2,})/);
+        if (i * 2 < parts.length) parts[i * 2] = chunks[i];
+        else parts.push("\n\n" + chunks[i]);
+        const next = parts.join("");
+        review(
+          before,
+          next,
+          "Review paragraph " + (i + 1),
+          "Restore in editor",
+          () => {
+            modal.close();
+            restore(next);
+          },
+        );
+      }),
+    );
+    modal.append(bar);
+  }
   modal.append(footer);
   modal.showModal();
 }

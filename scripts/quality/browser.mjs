@@ -1,0 +1,53 @@
+// Executed only against the packaged, single-file UI on the Linux CI runner.
+import assert from "node:assert/strict";
+import {mkdir,writeFile} from "node:fs/promises";
+import {pathToFileURL} from "node:url";
+import {resolve} from "node:path";
+import {chromium} from "playwright";
+import axe from "axe-core";
+
+const browser=await chromium.launch({args:["--allow-file-access-from-files"]});
+await mkdir("quality-results",{recursive:true});
+try{
+ for (const colorScheme of ["light","dark"]){
+  for(const width of [390,1280]){
+   const page=await browser.newPage({colorScheme,viewport:{width,height:768}});
+   const issues=[];
+   page.on("pageerror",error=>issues.push(error.message));
+   await page.goto(pathToFileURL(resolve("ui/dist/index.html")).href);
+   await page.getByRole("button",{name:/New Markdown/}).first().click();
+   const source=page.getByRole("textbox",{name:"Source",exact:true});
+   await source.fill("# Writing\n\nNote note notes");
+   await page.keyboard.press("Control+h");
+   await page.getByPlaceholder("Find in file").fill("note");
+   await page.getByRole("button",{name:"Whole word"}).click();
+   await page.getByText("2 matches",{exact:true}).waitFor();
+   await page.keyboard.press("Escape");
+   await page.keyboard.press("Control+,");
+   const settings=page.getByRole("dialog",{name:"Settings"});
+   await settings.waitFor();
+   await page.addScriptTag({content:axe.source});
+   const violations=await page.evaluate(async()=> (await window.axe.run(document.querySelector("dialog[open]"))).violations.map(v=>({id:v.id,impact:v.impact,targets:v.nodes.map(n=>n.target)})));
+   const prefix="quality-results/"+colorScheme+"-"+width;
+   await writeFile(prefix+".json",JSON.stringify(violations,null,2));
+   assert.deepEqual(violations.filter(v=>v.impact==="critical"||v.impact==="serious"),[]);
+   assert.equal(await settings.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+   const shot=()=>settings.screenshot({animations:"disabled",caret:"hide"});
+   const before=await shot();
+   await writeFile(prefix+".png",before);
+   await page.getByRole("searchbox").fill("spell");
+   await page.getByText("Spell checking",{exact:true}).waitFor();
+   await page.getByRole("searchbox").fill("");
+   const after=await shot();
+   assert.ok(before.equals(after),"Settings layout changed after clearing search");
+   await page.keyboard.press("Escape");
+   await source.focus();
+   await page.keyboard.press("Control+g");
+   await page.getByLabel("Line number",{exact:true}).fill("3");
+   await page.keyboard.press("Enter");
+   await page.waitForFunction(()=>document.activeElement?.selectionStart===11);
+   assert.deepEqual(issues,[]);
+   await page.close();
+  }
+ }
+}finally{await browser.close()}

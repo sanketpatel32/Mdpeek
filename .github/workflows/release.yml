@@ -5,9 +5,13 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      test_windows:
+        description: Test the Windows installer on this revision without publishing
+        type: boolean
+        default: false
       macos_tag:
         description: Existing release tag to build the macOS package for
-        required: true
+        required: false
         type: string
 
 permissions:
@@ -18,10 +22,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.macos_tag && '["macos-15-intel"]' || '["windows-latest","ubuntu-22.04","macos-15-intel"]') }}
+        os: ${{ fromJSON(inputs.test_windows && '["windows-latest"]' || inputs.macos_tag && '["macos-15-intel"]' || '["windows-latest","ubuntu-22.04","macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     env:
-      RELEASE_TAG: ${{ inputs.macos_tag || github.ref_name }}
+      RELEASE_TAG: ${{ inputs.test_windows && 'v4.9.0' || inputs.macos_tag || github.ref_name }}
       TARGET: >-
         ${{ matrix.os == 'windows-latest' && 'x86_64-pc-windows-msvc' ||
             matrix.os == 'ubuntu-22.04' && 'x86_64-unknown-linux-gnu' ||
@@ -43,7 +47,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
+          ref: ${{ inputs.test_windows && github.sha || format('refs/tags/{0}', env.RELEASE_TAG) }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -128,8 +132,13 @@ jobs:
           if ($uninstall.ExitCode -ne 0) { throw "uninstaller exited with $($uninstall.ExitCode)" }
           if (Test-Path $program) { throw "uninstaller left mdpeek.exe behind" }
 
-      - name: Sign Windows updater installer
+      - name: Test upgrade and rollback
         if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/quality/upgrade.ps1 -Installer (Resolve-Path "artifacts/mdpeek-${{ steps.ver.outputs.version }}-setup.exe")
+
+      - name: Sign Windows updater installer
+        if: runner.os == 'Windows' && github.event_name == 'push'
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -139,7 +148,7 @@ jobs:
           npx --yes @tauri-apps/cli@2.13.1 signer sign --app-version "$VERSION" "artifacts/mdpeek-$VERSION-setup.exe"
 
       - name: Build Windows updater manifest
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && github.event_name == 'push'
         shell: bash
         run: |
           VERSION='${{ steps.ver.outputs.version }}'
@@ -168,7 +177,7 @@ jobs:
           overwrite: true
 
       - name: Upload macOS package to the existing release
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && !inputs.test_windows && inputs.macos_tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash

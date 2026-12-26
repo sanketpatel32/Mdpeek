@@ -42,8 +42,10 @@ jobs:
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
-      - name: Test document saves
-        run: node --test ui/save.test.js
+      - name: Test editor logic and enforce coverage floors
+        working-directory: ui
+        run: node --test --experimental-test-coverage --test-coverage-lines=95 --test-coverage-branches=80 --test-coverage-functions=95
+
 
       - name: Bundle the Solid interface
         working-directory: ui
@@ -86,6 +88,18 @@ jobs:
       - name: Build
         run: cargo build --locked --release -p mdpeek
 
+      - name: Benchmark desktop startup and memory
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/quality/benchmark.ps1
+
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          name: windows-startup
+          path: benchmark.json
+          retention-days: 7
+
       - name: Upload portable Windows build
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v7
@@ -93,4 +107,33 @@ jobs:
           name: mdpeek-windows-${{ github.sha }}
           path: target/release/mdpeek.exe
           if-no-files-found: error
+          retention-days: 7
+
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Check for duplicated code
+        run: npx --yes jscpd@5.4.1 crates ui scripts --ignore '**/package-lock.json' --threshold 0 --reporters console
+      - name: Bundle UI
+        working-directory: ui
+        run: npm ci && npm run build
+      - name: Check unused modules, exports and dependencies
+        working-directory: ui
+        run: npx --yes knip@6.58.0 --include files,exports,dependencies
+      - name: Install CI browser checks
+        working-directory: scripts/quality
+        run: |
+          npm install --prefix . --no-save --no-audit --no-fund playwright@1.66.1 axe-core@4.14.1
+          npx playwright install --with-deps chromium
+      - name: Check keyboard, layout and accessibility
+        run: node scripts/quality/browser.mjs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: interface-checks
+          path: quality-results
           retention-days: 7

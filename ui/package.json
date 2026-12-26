@@ -2,7 +2,8 @@
   "name": "mdpeek-ui",
   "version": "1.0.0",
   "scripts": {
-    "build": "vite build"
+    "build": "vite build",
+    "format:check": "prettier --check *.js *.jsx *.css"
   },
   "license": "MIT",
   "type": "module",

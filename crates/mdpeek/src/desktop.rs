@@ -774,12 +774,49 @@ impl Desktop {
                     return Ok(json!(true));
                 }
             }
+            "exportPng" => {
+                ensure!(
+                    self.files.contains(&path)
+                        && DocumentKind::from_path(&path) == DocumentKind::Excalidraw,
+                    "Choose a drawing first"
+                );
+                ensure!(text.len() < 64 * 1024 * 1024, "Drawing too large");
+                let bytes = STANDARD.decode(text)?;
+                ensure!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "Expected PNG");
+                if let Some(dest) = rfd::FileDialog::new()
+                    .add_filter("PNG", &["png"])
+                    .set_file_name("Drawing.png")
+                    .save_file()
+                {
+                    ensure!(
+                        dest.extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("png")),
+                        "Choose a PNG file"
+                    );
+                    workspace::write_file_atomically(&dest, bytes)?;
+                    return Ok(json!(true));
+                }
+            }
             "export" => {
                 let kind = m["format"].as_str().context("Choose format")?;
                 let name = m["name"].as_str().unwrap_or("Document");
                 let bytes = match kind {
                     "pdf" => export::markdown_to_pdf(name, text),
-                    "html" => export::markdown_to_html_document(name, text).into_bytes(),
+                    "html" => {
+                        let theme = match m["theme"].as_str() {
+                            Some("Book") => "body{font:18px/1.8 Georgia,serif}",
+                            Some("Compact") => "body{font-size:13px;line-height:1.35}",
+                            _ => "",
+                        };
+                        let breaks = if m["pageBreaks"] == true {
+                            "h1:not(:first-child){break-before:page}"
+                        } else {
+                            ""
+                        };
+                        export::markdown_to_html_document(name, text)
+                            .replacen("</style>", &format!("{theme}{breaks}</style>"), 1)
+                            .into_bytes()
+                    }
                     "txt" => export::markdown_to_plain_text(text).into_bytes(),
                     _ => bail!("Invalid format"),
                 };
@@ -788,6 +825,7 @@ impl Desktop {
                     .save_file()
                 {
                     workspace::write_file_atomically(&dest, bytes)?;
+                    return Ok(json!(true));
                 }
             }
             "shell" => {

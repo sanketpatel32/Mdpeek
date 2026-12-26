@@ -209,3 +209,116 @@ output button {
 .tool > header {
   -webkit-app-region: no-drag;
 }
+.pdf-pages {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 10px;
+  max-height: 45dvh;
+  overflow: auto;
+}
+.pdf-pages button {
+  display: block;
+  max-width: 100%;
+  width: 100%;
+  height: auto;
+  padding: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pdf-pages img {
+  display: block;
+  height: 126px;
+  max-width: 100%;
+  object-fit: contain;
+  margin: auto;
+}
+.media-scroll th {
+  position: sticky;
+  top: 0;
+}
+.media-scroll thead th {
+  z-index: 1;
+}
+main[data-terminal="High contrast"] .terminal canvas {
+  filter: contrast(135%);
+}
+main[data-terminal="Grayscale"] .terminal canvas {
+  filter: grayscale(1);
+}
+main[data-terminal="Warm"] .terminal canvas {
+  filter: sepia(0.5);
+}
+.docbar[data-hide-find="true"] button[aria-label^="Find in file"],
+.docbar[data-hide-format="true"] .format,
+.docbar[data-hide-terminal="true"] button[aria-label="Terminal"] {
+  display: none;
+}
+.outline button[aria-current="location"] {
+  color: var(--accent);
+  background: var(--soft);
+}
+.outline summary {
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+  z-index: 1;
+}
+.tool-actions select {
+  max-width: 100%;
+}
+.print-preview {
+  width: min(880px, 95vw);
+  background: var(--soft);
+}
+.paper {
+  margin-top: 12px;
+  background: white;
+  color: #202124;
+  --ink: #202124;
+  --soft: #f4f4f4;
+  --line: #ccc;
+  --page: 760px;
+  --zoom: 1;
+}
+.paper[data-theme="Book"] {
+  font:
+    18px/1.8 Georgia,
+    serif;
+}
+.paper[data-theme="Compact"] {
+  font-size: 13px;
+  line-height: 1.35;
+}
+.paper.chapters h1:not(:first-child) {
+  break-before: page;
+  border-top: 1px dashed #999;
+  padding-top: 30px;
+}
+@media print {
+  body:has(.print-preview[open]) main {
+    display: block;
+    background: white;
+    height: auto;
+    overflow: visible;
+  }
+  main:has(.print-preview[open]) > :not(.print-preview),
+  .print-preview > :not(.paper) {
+    display: none !important;
+  }
+  .print-preview[open],
+  .print-preview .paper {
+    position: static;
+    width: 100%;
+    height: auto;
+    max-height: none;
+    max-width: none;
+    overflow: visible;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+  }
+  .print-preview::backdrop {
+    background: none;
+  }
+}

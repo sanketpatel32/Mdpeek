@@ -1,3 +1,8 @@
+import { terminalTools, applyProfile } from "./viewer-tools.js";
+const toolsById = new Map();
+export function openTerminalTools(id) {
+  toolsById.get(id)?.();
+}
 import { onCleanup, createSignal } from "solid-js";
 import { surface } from "./gpu";
 import { call } from "./bridge";
@@ -68,6 +73,13 @@ export function Terminal(props) {
   }
   queueMicrotask(async () => {
     if (disposed) return;
+    applyProfile();
+    toolsById.set(id, () =>
+      terminalTools(current, (text) => {
+        input.focus();
+        send("paste", { text });
+      }),
+    );
     panes.set(id, (f) => {
       current = f;
       props.onDirectory(id, f.cwd);
@@ -86,11 +98,17 @@ export function Terminal(props) {
     disposed = true;
     observer?.disconnect();
     panes.delete(id);
+    toolsById.delete(id);
     renderer?.release();
     if (started) send("close");
   });
   async function keys(e) {
     if (e.isComposing || e.key === "Dead") return;
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      openTerminalTools(id);
+      return;
+    }
     if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") {
       e.preventDefault();
       const text = await send("copy");

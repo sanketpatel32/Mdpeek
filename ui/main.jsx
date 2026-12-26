@@ -1,3 +1,4 @@
+import { printPreview } from "./publishing.js";
 import {
   manageExtensions,
   assist,
@@ -52,7 +53,7 @@ import Restore from "@phosphor-icons/core/assets/regular/copy.svg?raw";
 import { call } from "./bridge";
 import { blankDrawing, saveDocument } from "./save.js";
 import { Preview, Media, Grid } from "./document";
-import { Terminal } from "./terminal";
+import { Terminal, openTerminalTools } from "./terminal";
 import "./style.css";
 const icons = new Map();
 function icon(data, size = 17) {
@@ -1451,6 +1452,9 @@ function actions(name) {
           Check,
         ),
       );
+      list.push(
+        run("Print preview", () => printPreview(d, prefs, storePrefs), Eye),
+      );
       for (const format of ["html", "pdf", "txt"])
         list.push(
           run(
@@ -1480,6 +1484,9 @@ function actions(name) {
                         "Compare " + label,
                         "Open as copy",
                         () => add(fresh(text, "Restored.md")),
+                        (next) => {
+                          if (current() === d) edit(next);
+                        },
                       );
                     },
                     History,
@@ -1837,6 +1844,13 @@ function App() {
     Math.max(1, state().tabs?.length || 1);
 
   const lines = createMemo(() => outline(doc()?.text));
+  const activeHeading = createMemo(() =>
+    lines()
+      .filter(
+        (item) => !item.task && item.line < Number(position().split(":")[0]),
+      )
+      .at(-1),
+  );
   const wordCount = createMemo(() => doc()?.text?.match(/\S+/g)?.length || 0);
   const inSettings = () => menu() === "Settings" || menu() === "Shortcuts";
   const options = createMemo(() => {
@@ -1863,10 +1877,10 @@ function App() {
   });
   const page = async (delta) => {
     const d = current();
-    Object.assign(
-      d,
-      await call("read", { path: d.path, index: d.index + delta }),
-    );
+    const ticket = (d.pageTicket = (d.pageTicket || 0) + 1);
+    const data = await call("read", { path: d.path, index: d.index + delta });
+    if (ticket !== d.pageTicket || !s.tabs.includes(d)) return;
+    Object.assign(d, data);
     update();
   };
   const Button = (p) => (
@@ -2218,6 +2232,9 @@ function App() {
                       {(t) => (
                         <button
                           style={{ "padding-left": 8 + t.level * 8 + "px" }}
+                          aria-current={
+                            activeHeading() === t ? "location" : undefined
+                          }
                           onClick={() => jump(t.line)}
                         >
                           {t.task ? (t.done ? "☑" : "☐") : "#"}{" "}
@@ -2236,7 +2253,14 @@ function App() {
         </Show>
         <div class="desk">
           <Show when={!state().focus}>
-            <div class="bar docbar">
+            <div
+              class="bar docbar"
+              data-hide-find={String(state().settings && !!prefs.hideFind)}
+              data-hide-terminal={String(
+                state().settings && !!prefs.hideTerminal,
+              )}
+              data-hide-format={String(state().settings && !!prefs.hideFormat)}
+            >
               <Button
                 name="Toggle sidebar"
                 icon={PanelLeft}
@@ -2498,6 +2522,9 @@ function App() {
               onPointerDown={(e) => resize(e, "--terminal", "y", true)}
             />
             <div class="bar">
+              <button onClick={() => openTerminalTools(s.activeTerm)}>
+                Terminal tools
+              </button>
               <For each={state().terms}>
                 {(id) => (
                   <button
@@ -2737,6 +2764,29 @@ function App() {
                 label="Typewriter mode"
                 detail="Center the current line when you press Enter."
               />
+              <h3>Toolbar</h3>
+              <For
+                each={[
+                  ["hideFind", "Find"],
+                  ["hideFormat", "Formatting"],
+                  ["hideTerminal", "Terminal"],
+                ]}
+              >
+                {([key, title]) => (
+                  <label>
+                    {title}
+                    <input
+                      type="checkbox"
+                      checked={state().settings && !prefs[key]}
+                      onChange={(e) => {
+                        prefs[key] = !e.currentTarget.checked;
+                        storePrefs();
+                        update();
+                      }}
+                    />
+                  </label>
+                )}
+              </For>
               <h3>Preferences</h3>
               <button
                 onClick={() =>

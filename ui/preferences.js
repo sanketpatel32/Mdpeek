@@ -91,7 +91,7 @@ export function filterSettings(container, value) {
   }
   container.dataset.empty = String(!found);
 }
-export function readPreferences(text) {
+function readPreferences(text) {
   const config = JSON.parse(text);
   if (!config || Array.isArray(config) || typeof config !== "object")
     throw Error("Choose a settings file exported by MDpeek.");
