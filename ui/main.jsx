@@ -1,4 +1,4 @@
-import { createSignal, For, Show, createMemo } from "solid-js";
+import { createSignal, For, Show, createMemo, flush } from "solid-js";
 import { render } from "@solidjs/web";
 import PanelLeft from "@phosphor-icons/core/assets/regular/sidebar.svg?raw";
 import LayoutGrid from "@phosphor-icons/core/assets/fill/squares-four-fill.svg?raw";
@@ -54,6 +54,7 @@ function fileIcon(name) {
   const ext = name?.split(".").pop().toLowerCase();
   const glyph =
     {
+      __proto__: null,
       pdf: Pdf,
       json: Json,
       csv: Sheet,
@@ -86,6 +87,13 @@ const fileName = (path) => path?.split(/[\\/]/).pop();
 let count = 0;
 const closedTabs = [];
 const directories = new Map();
+const parked = new Map();
+const allTabs = () => [
+  ...s.tabs,
+  ...Array.from(parked.values()).flatMap((v) => v.tabs),
+];
+const narrow = () => matchMedia("(max-width:680px)").matches;
+
 function shellLocation(id, cwd) {
   if (!cwd || directories.get(id) === cwd) return;
   directories.set(id, cwd);
@@ -104,7 +112,7 @@ async function checkUpdate(manual) {
   }
 }
 async function install() {
-  if (s.tabs.some(dirty)) return notify("Save changes before updating");
+  if (allTabs().some(dirty)) return notify("Save changes before updating");
   if (confirm("Install MDpeek " + s.version + " and restart?")) {
     update(true);
     await call("installUpdate");
@@ -197,10 +205,16 @@ function recordSpace() {
     };
 }
 function update(persist = false) {
-  commit({ ...s });
+  commit({
+    ...s,
+    mountedTerms: [
+      ...s.terms,
+      ...Array.from(parked.values()).flatMap((v) => v.terms),
+    ],
+  });
   if (!ready || !window.ipc) return;
   const d = current();
-  const changed = s.tabs.some(dirty);
+  const changed = allTabs().some(dirty);
   const title = (d ? (dirty(d) ? "• " : "") + d.name + " — " : "") + "MDpeek";
   if (title !== document.title || changed !== s.dirty) {
     s.dirty = changed;
@@ -267,15 +281,17 @@ function activate(i, rememberPrevious = true) {
   if (rememberPrevious) remember();
   s.active = Math.max(0, i);
   update(true);
-  queueMicrotask(() => {
-    const el = activeEditor(),
-      d = current();
-    if (el && d) {
-      el.setSelectionRange(d.cursor || 0, d.cursor || 0);
-      el.scrollTop = d.scroll || 0;
-      if (d.mode === "Edit" && !menu()) el.focus();
-    }
-  });
+  if (ready) focusEditor();
+}
+function focusEditor() {
+  flush();
+  const d = current(),
+    el = activeEditor();
+  if (el && d) {
+    el.setSelectionRange(d.cursor || 0, d.cursor || 0);
+    el.scrollTop = d.scroll || 0;
+    if (!menu()) el.focus();
+  }
 }
 function decision(title, detail, choices, columns) {
   return new Promise((resolve) => {
@@ -320,6 +336,7 @@ async function allowClose(d) {
   if (d.saving) return false;
   if (!dirty(d)) return true;
   const pdf = d.kind === "Pdf";
+  clearTimeout(d.saveTimer);
   const result = await decision(
     "Save changes to " + d.name + "?",
     pdf
@@ -347,6 +364,7 @@ async function close(d = current()) {
     previous === d
       ? Math.min(s.active, s.tabs.length - 1)
       : s.tabs.indexOf(previous);
+  if (!s.tabs.length) s.focus = false;
   activate(s.active, false);
 }
 async function open(path) {
@@ -363,7 +381,6 @@ async function folder() {
   update(true);
 }
 async function loadSpace() {
-  directories.clear();
   s.terms = [];
   s.showTerm = false;
   s.splitTerms = false;
@@ -404,24 +421,32 @@ async function loadSpace() {
   activate(Math.min(active, s.tabs.length - 1));
 }
 async function changeSpace(space) {
-  if (s.tabs.some(dirty)) {
-    notify("Save your changes before switching spaces");
-    return;
-  }
-  if (
-    s.terms.length &&
-    !confirm("Close the current terminal sessions and switch spaces?")
-  )
-    return;
+  if (!ready || space === s.space) return;
+  remember();
   recordSpace();
+  const { tabs, active, files, terms, activeTerm, splitTerms, showTerm } = s;
+  parked.set(s.space, {
+    tabs,
+    active,
+    files,
+    terms,
+    activeTerm,
+    splitTerms,
+    showTerm,
+  });
   s.other_spaces = [s.space, ...s.other_spaces.filter((x) => x !== space)];
   s.space = space;
-  s.terms = [];
-  s.showTerm = false;
-  ready = false;
-  await loadSpace();
-  ready = true;
-  update(true);
+  const existing = parked.get(space);
+  if (existing) {
+    parked.delete(space);
+    Object.assign(s, existing);
+    activate(s.active, false);
+  } else {
+    ready = false;
+    await loadSpace();
+    ready = true;
+    update(true);
+  }
 }
 async function start() {
   update();
@@ -465,6 +490,7 @@ async function save(as = false, d = current(), reviewed) {
       path: d.path,
       name: d.name,
       reviewed,
+      expected: d.saved,
     });
     if (result) {
       const latest = d.text;
@@ -480,7 +506,17 @@ async function save(as = false, d = current(), reviewed) {
       notify("Saved " + d.name);
     }
   } catch (error) {
-    if (!error.message.includes("File changed on disk")) throw error;
+    if (!error.message.includes("File changed on disk")) {
+      if (as) throw error;
+      const action = await decision("Could not save " + d.name, error.message, [
+        ["copy", "Save a copy"],
+      ]);
+      if (action === "copy") {
+        d.saving = false;
+        return save(true, d);
+      }
+      return;
+    }
     const { disk, modified } = await call("compare", { path: d.path });
     const choice = await decision(
       "File changed on disk",
@@ -534,20 +570,30 @@ function edit(text) {
   clearTimeout(d.saveTimer);
   if (s.settings.autosave && d.path)
     d.saveTimer = setTimeout(() => {
-      if (s.settings.autosave && s.tabs.includes(d) && dirty(d)) save(false, d);
+      if (s.settings.autosave && allTabs().includes(d) && dirty(d))
+        save(false, d);
     }, 900);
+}
+function focusMode(target) {
+  const d = current();
+  if (s.focus) {
+    s.focus = false;
+    if (d && s.focusDoc === d) mode(s.previousMode);
+    else update();
+    s.focusDoc = null;
+  } else if (d) {
+    s.focusDoc = d;
+    s.previousMode = d.mode;
+    s.focus = true;
+    if (d.text != null) mode(target);
+    else update();
+  }
 }
 function mode(value) {
   remember();
   current().mode = value;
   update(true);
-  requestAnimationFrame(() => {
-    const el = activeEditor();
-    if (el) {
-      el.focus();
-      el.setSelectionRange(current().cursor || 0, current().cursor || 0);
-    }
-  });
+  focusEditor();
 }
 function jump(line) {
   const d = current();
@@ -606,6 +652,7 @@ function terminal(newPane = false) {
   );
 }
 function closeTerm(id) {
+  directories.delete(id);
   s.terms = s.terms.filter((x) => x !== id);
   s.activeTerm = s.terms.at(-1);
   s.showTerm = !!s.terms.length;
@@ -706,7 +753,14 @@ function actions(name) {
         LayoutGrid,
       ),
       ...s.other_spaces.map((x) =>
-        run(x.name, () => changeSpace(x), LayoutGrid),
+        run(
+          x.name,
+          () => changeSpace(x),
+          LayoutGrid,
+          parked.get(x)?.tabs.some(dirty)
+            ? "Unsaved changes"
+            : (parked.get(x)?.tabs.length ?? x.open_paths.length) + " tabs",
+        ),
       ),
     ];
   if (name === "Tabs")
@@ -738,8 +792,7 @@ function actions(name) {
       run(
         "Reading mode",
         () => {
-          s.focus = true;
-          mode("Preview");
+          focusMode("Preview");
         },
         BookOpen,
         "F11",
@@ -1058,7 +1111,7 @@ function editorKeys(e) {
 }
 function choose(o) {
   if (o) {
-    dismiss();
+    if (menu() !== "Settings") dismiss();
     o.action();
   }
 }
@@ -1083,22 +1136,48 @@ function resize(e, variable, axis, reverse = false) {
   );
 }
 function App() {
-  const [tabWidth, setTabWidth] = createSignal(1200);
-  let strip;
-  queueMicrotask(() =>
-    new ResizeObserver(([entry]) =>
-      setTabWidth(entry.contentRect.width),
-    ).observe(strip.parentElement),
-  );
+  const [tabWidth, setTabWidth] = createSignal(window.innerWidth);
+  window.addEventListener("resize", () => setTabWidth(window.innerWidth));
   const tabShare = () =>
     (tabWidth() - (windows ? 272 : 134)) /
     Math.max(1, state().tabs?.length || 1);
 
   const lines = createMemo(() => outline(doc()?.text));
+  const [category, setCategory] = createSignal("Editor");
   const options = createMemo(() => {
     state();
     const m = menu();
     if (!m) return [];
+    if (m === "Settings") {
+      const items = actions(m);
+      if (category() === "Appearance")
+        return [
+          ...items.filter((o) => o.label.includes("theme")),
+          ...["standard", "wide", "full"].map((w) =>
+            option(
+              w[0].toUpperCase() + w.slice(1) + " page width",
+              () => config("page_width", w),
+              BookOpen,
+              s.settings.page_width === w ? "✓" : "",
+            ),
+          ),
+        ];
+      if (category() === "Updates")
+        return items.filter((o) => o.label.includes("updates"));
+      if (category() === "Shortcuts")
+        return actions("Commands")
+          .filter((o) => o.hint?.includes("Ctrl"))
+          .map((o) => ({
+            ...o,
+            action: () => {
+              dismiss();
+              o.action();
+            },
+          }));
+      return items.filter(
+        (o) => !o.label.includes("theme") && !o.label.includes("updates"),
+      );
+    }
     if (m === "Search" || m === "History") return results();
     if (m === "Find in file") {
       const q = query().toLowerCase();
@@ -1128,7 +1207,7 @@ function App() {
     const q = query().toLowerCase();
     return actions(m)
       .filter((x) => (x.label + " " + x.hint).toLowerCase().includes(q))
-      .slice(0, 150);
+      .slice(0, m === "Tabs" ? undefined : 150);
   });
   const page = async (delta) => {
     const d = current();
@@ -1189,7 +1268,10 @@ function App() {
       class="file-row"
       aria-current={doc()?.path === path ? "page" : undefined}
       title={path}
-      onClick={() => open(path)}
+      onClick={() => {
+        if (narrow() && s.space.sidebar_visible) panel();
+        open(path);
+      }}
     >
       {fileIcon(path)}
       <span>{fileName(path)}</span>
@@ -1240,7 +1322,6 @@ function App() {
             click={() => popup("Spaces")}
           />
           <div
-            ref={strip}
             class={
               tabShare() < 50
                 ? "tabs dense tiny"
@@ -1351,13 +1432,7 @@ function App() {
         </For>
       </Show>
       <Show when={state().focus}>
-        <button
-          class="exit-focus"
-          onClick={() => {
-            s.focus = false;
-            update();
-          }}
-        >
+        <button class="exit-focus" onClick={() => focusMode()}>
           Exit focus · Esc
         </button>
       </Show>
@@ -1375,6 +1450,13 @@ function App() {
                 click={() => popup("New")}
               />
               <Button icon={FolderOpen} name="Open folder" click={folder} />
+              <button
+                class="hide-tree"
+                aria-label="Close sidebar"
+                onClick={panel}
+              >
+                {icon(X)}
+              </button>
             </div>
             <button class="quick" onClick={() => popup("Quick open")}>
               {icon(Search)} Find a file <kbd>Ctrl P</kbd>
@@ -1633,11 +1715,14 @@ function App() {
               />
             </div>
             <div class="terminals">
-              <For each={state().terms}>
+              <For each={state().mountedTerms}>
                 {(id) => (
                   <div
                     class="term-slot"
-                    hidden={state().activeTerm !== id && !state().splitTerms}
+                    hidden={
+                      !state().terms.includes(id) ||
+                      (state().activeTerm !== id && !state().splitTerms)
+                    }
                     onPointerDown={() => {
                       s.activeTerm = id;
                       update();
@@ -1659,7 +1744,10 @@ function App() {
       </div>
       <Show when={doc() && !state().focus}>
         <footer class="status">
-          <button onClick={() => doc()?.text != null && save()}>
+          <button
+            disabled={doc()?.text == null}
+            onClick={() => doc()?.text != null && save()}
+          >
             {dirty(doc())
               ? "● Unsaved changes"
               : doc()?.path
@@ -1684,11 +1772,34 @@ function App() {
           if (e.target === dialog) dismiss();
         }}
       >
-        <div class="chooser">
+        <div class="chooser" data-settings={String(menu() === "Settings")}>
           <Show when={menu() === "Settings"}>
-            <h2>Settings</h2>
+            <div class="bar">
+              <h2>Settings</h2>
+              <div class="grow" />
+              <Button name="Close settings" icon={X} click={dismiss} />
+            </div>
+            <nav>
+              <For
+                each={[
+                  "Editor",
+                  "Appearance",
+                  "Shortcuts",
+                  ...(state().updates ? ["Updates"] : []),
+                ]}
+              >
+                {(n) => (
+                  <button
+                    aria-pressed={String(category() === n)}
+                    onClick={() => setCategory(n)}
+                  >
+                    {n}
+                  </button>
+                )}
+              </For>
+            </nav>
           </Show>
-          <div class="bar">
+          <div class="bar" hidden={menu() === "Settings"}>
             {icon(Search)}
             <input
               ref={filter}
@@ -1761,7 +1872,12 @@ function App() {
                 <button onClick={() => choose(o)}>
                   {icon(o.glyph)}
                   <span>{o.label}</span>
-                  <kbd>{o.hint}</kbd>
+                  <kbd
+                    class={o.hint === "On" || o.hint === "Off" ? "toggle" : ""}
+                    data-on={String(o.hint === "On")}
+                  >
+                    {o.hint}
+                  </kbd>
                 </button>
               )}
             </For>
@@ -1776,7 +1892,14 @@ function App() {
 }
 window.requestQuit = async () => {
   if (document.querySelector("dialog[open]")) return;
-  for (const d of s.tabs) if (!(await allowClose(d))) return;
+  for (const d of allTabs()) {
+    if (dirty(d) && !s.tabs.includes(d)) {
+      const entry = [...parked.entries()].find(([, v]) => v.tabs.includes(d));
+      if (entry) await changeSpace(entry[0]);
+    }
+    if (dirty(d)) activate(s.tabs.indexOf(d));
+    if (!(await allowClose(d))) return;
+  }
   remember();
   update(true);
   call("quit");
@@ -1817,6 +1940,7 @@ window.addEventListener("keydown", (e) => {
     cap: () => popup("Commands"),
     csf: () => (s.space.root_dir ? popup("Search") : folder()),
     "c,": () => popup("Settings"),
+    sat: () => config("typewriter_mode", !s.settings.typewriter_mode),
     cq: window.requestQuit,
   };
   if (ctrl && e.shiftKey && e.code === "Backquote") {
@@ -1843,12 +1967,11 @@ window.addEventListener("keydown", (e) => {
       "c-": () => zoom(-0.1),
       c0: () => zoom(0),
       f11: () => {
-        s.focus = !s.focus;
-        update();
+        focusMode("Preview");
       },
       escape: () => {
-        s.focus = false;
-        update();
+        if (s.focus) focusMode();
+        else if (narrow() && s.space.sidebar_visible) panel();
       },
     });
   if (d?.text != null)
@@ -1864,11 +1987,11 @@ window.addEventListener("keydown", (e) => {
       cst: () => command("Export TXT"),
       ck: () => insert("[", "](https://)"),
       csx: () => insert("~~", "~~"),
+      "cs>": () => insert("> "),
       "c\x60": () => insert("\x60", "\x60"),
       ci: () => insert("_", "_"),
       csenter: () => {
-        s.focus = true;
-        mode("Edit");
+        focusMode("Edit");
       },
       cg: () => {
         const n = Number(prompt("Line number"));

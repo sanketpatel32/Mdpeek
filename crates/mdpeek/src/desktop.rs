@@ -581,8 +581,12 @@ impl Desktop {
                         .context("Open the document before saving")?;
                     let disk = text_file::read_text(&path)?;
                     ensure!(
-                        &disk == original
-                            || (m["reviewed"].as_str() == Some(&disk.0) && disk.1 == original.1),
+                        disk.1 == original.1
+                            && disk.0
+                                == m["reviewed"]
+                                    .as_str()
+                                    .or_else(|| m["expected"].as_str())
+                                    .unwrap_or(&original.0),
                         "File changed on disk. Reload or use Save As."
                     );
                     path

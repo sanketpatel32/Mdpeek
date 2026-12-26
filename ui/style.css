@@ -808,3 +808,70 @@ svg.art {
   width: 130px;
   padding: 5px;
 }
+
+.hide-tree {
+  display: none;
+}
+@media (max-width: 680px) {
+  .hide-tree {
+    display: flex;
+  }
+}
+dialog:has(.chooser[data-settings="true"]) {
+  width: min(690px, 94vw);
+}
+.chooser[data-settings="true"] {
+  display: grid;
+  grid-template-columns: 164px minmax(0, 1fr);
+}
+.chooser[data-settings="true"] .bar {
+  grid-column: 1/-1;
+  padding: 4px 14px;
+}
+.chooser[data-settings="true"] section {
+  min-height: 310px;
+  padding: 12px;
+}
+.chooser[data-settings="true"] section button {
+  height: 50px;
+  border-bottom: 1px solid var(--line);
+}
+.chooser nav {
+  padding: 12px;
+  background: var(--soft);
+}
+.chooser nav button {
+  width: 100%;
+}
+.toggle {
+  padding: 3px 12px;
+  border-radius: 12px;
+  background: var(--hover);
+}
+.toggle[data-on="true"] {
+  color: white;
+  background: #235fbc;
+}
+@media (max-width: 580px) {
+  .chooser[data-settings="true"] {
+    display: block;
+  }
+  .chooser nav {
+    display: flex;
+    overflow: auto;
+  }
+  .chooser nav button {
+    width: auto;
+  }
+}
+.tab:has([aria-selected="true"]) {
+  color: var(--ink);
+  background: var(--bg);
+  box-shadow: inset 0 2px var(--accent);
+}
+.tab:not(:has([aria-selected="true"])) {
+  color: var(--muted);
+}
+.tabs.tiny .tab:has([aria-selected="true"]) {
+  background: var(--hover);
+}

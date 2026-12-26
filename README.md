@@ -12,6 +12,14 @@
 
 ![MDpeek in Split mode with a pinned field guide, outline, source and live preview](.github/assets/mdpeek-split.png)
 
+## Desktop workspace
+
+MDpeek 4.6 uses a bundled Solid 2 interface and native libghostty-vt terminal. The graphics layer uses WebGPU when available and falls back to Canvas. Install the WebView2 Runtime on Windows or WebKitGTK 4.1 on Linux. On macOS the app uses the system WebView.
+
+Use Ctrl+P to find a file, Ctrl+F to search the current text and Ctrl+Shift+F to search a folder. Switch Spaces without closing live shells or discarding drafts. Save untitled notes before quitting. When another program edits an open file, compare the versions before replacing either one.
+
+Launch with `--classic` for the previous GPUI interface, including workspace replace, Task Inbox, image markup and document navigation history. The screenshots below and some advanced workflows describe that interface.
+
 ## Make room for the document
 
 MDpeek opens Markdown in a centered 820 px column on a fresh install. Existing page width choices are preserved. The current view in the top bar opens a menu with **Edit**, **Split** and **Preview**. Use **Aa** for formatting, or **…** for file and workspace actions. Drag the divider in Split to give either side more space. The panes stack when the window gets narrow.
@@ -113,7 +121,8 @@ cargo run -p mdpeek -- README.md path/to/workspace
 | Toggle terminal | `Ctrl+Shift+Backtick` |
 | Terminal copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` (`Cmd+C` / `Cmd+V` on macOS) |
 | Workspace search | `Ctrl+Shift+F` |
-| Workspace replace | `Ctrl+Shift+R` |
+| Find in file | `Ctrl+F` |
+| Workspace replace (classic) | `Ctrl+Shift+R` |
 | Insert snippet | `Ctrl+Shift+S` |
 | Edit table at cursor | `Ctrl+Alt+M` |
 | Go to line | `Ctrl+G` |
@@ -148,6 +157,6 @@ cargo run -p mdpeek -- README.md path/to/workspace
 
 ## Credits and contributing
 
-Built with Rust and [GPUI Kit](https://gpui-kit.com/). The slash menu and pinned notes take inspiration from [Quiet](https://github.com/s1dashu/quiet-md).
+Built with Rust, Solid 2 and [GPUI Kit](https://gpui-kit.com/). The slash menu and pinned notes take inspiration from [Quiet](https://github.com/s1dashu/quiet-md).
 
 [Contributing guide](CONTRIBUTING.md) · [MIT license](LICENSE)

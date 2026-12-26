@@ -4,7 +4,7 @@ MDpeek uses a Rust host, local Solid 2 interface, WebGPU graphics and native lib
 
 ## Development setup
 
-For a Windows build without compiling locally, open [Actions → CI](https://github.com/sanketpatel32/Mdpeek/actions/workflows/ci.yml), choose **Run workflow** and select the branch. The manual run checks and builds Windows only. Download the portable executable under **Artifacts** in the completed run. Builds are kept for seven days. Pushes to main and pull requests also check Linux and macOS.
+For a Windows build without compiling locally, open [Actions → CI](https://github.com/sanketpatel32/Mdpeek/actions/workflows/ci.yml), choose **Run workflow** and select the branch. Manual runs default to Windows. Select the all-platforms option to include Linux and macOS. Download the portable executable under **Artifacts** in the completed run. Builds are kept for seven days. Pushes to main and pull requests also check Linux and macOS.
 
 For an on-demand CircleCI build, open the MDpeek project, choose **Trigger Pipeline** and select the branch. The Windows job runs formatting, Clippy and tests, then uploads `mdpeek.exe` under **Artifacts**. The workflow skips automatic push and pull request events to avoid duplicating GitHub Actions builds.
 
@@ -28,7 +28,8 @@ For a signed installer, use the [release workflow](https://github.com/sanketpate
 ## Project layout
 
 ```text
-crates/mdpeek/      Native GPUI application
+crates/mdpeek/      Rust desktop host and classic GPUI interface
+ui/                 Solid 2 interface and WebGPU rendering
 assets/             Product logos and reusable visual assets
 .github/workflows/  CI and release packaging
 ```
