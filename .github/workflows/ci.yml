@@ -28,7 +28,8 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && !inputs.all_platforms && '["windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
-    runs-on: ${{ matrix.os }}
+    # Pre-release checks use the same Mac architecture as the shipped package.
+    runs-on: ${{ inputs.all_platforms && matrix.os == 'macos-latest' && 'macos-15-intel' || matrix.os }}
     steps:
       - uses: actions/checkout@v7
 
