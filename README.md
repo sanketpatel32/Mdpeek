@@ -6,7 +6,7 @@
 
 **Read, write and review Markdown in native desktop windows.**
 
-[Website](https://sanketpatel32.github.io/Mdpeek/) · [Download for Windows](https://github.com/sanketpatel32/Mdpeek/releases/download/v4.5.0/mdpeek-4.5.0-setup.exe) · [Portable Windows, Linux and Intel Mac](https://github.com/sanketpatel32/Mdpeek/releases/latest) · [Keyboard shortcuts](#keyboard-shortcuts)
+[Website](https://sanketpatel32.github.io/Mdpeek/) · [Download for Windows](https://github.com/sanketpatel32/Mdpeek/releases/download/v4.6.0/mdpeek-4.6.0-setup.exe) · [Portable Windows, Linux and Intel Mac](https://github.com/sanketpatel32/Mdpeek/releases/latest) · [Keyboard shortcuts](#keyboard-shortcuts)
 
 </div>
 
