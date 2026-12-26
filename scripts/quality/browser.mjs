@@ -59,17 +59,22 @@ try {
       await page.mouse.move(0, 0);
       const search = page.getByRole("searchbox");
       await search.focus();
+      await settings.screenshot({ path: prefix + ".png", caret: "hide" });
+      // Compare the results themselves. The search icon can rasterize
+      // differently when Chromium repaints the focused field.
       const shot = () =>
-        settings.screenshot({ animations: "disabled", caret: "hide" });
+        settings.locator(".preferences").screenshot({ animations: "disabled" });
       const before = await shot();
-      await writeFile(prefix + ".png", before);
       await search.fill("spell");
       await page
         .getByRole("checkbox", { name: "Spell checking", exact: true })
         .waitFor();
       await search.fill("");
       const after = await shot();
-      if (!before.equals(after)) await writeFile(prefix + "-after.png", after);
+      if (!before.equals(after)) {
+        await writeFile(prefix + "-before.png", before);
+        await writeFile(prefix + "-after.png", after);
+      }
       await page.keyboard.press("Escape");
       await source.focus();
       await page.keyboard.press("Control+g");
