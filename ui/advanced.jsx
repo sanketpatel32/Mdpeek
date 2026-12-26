@@ -1,4 +1,5 @@
 import { createEffect, onCleanup } from "solid-js";
+import { highlightSelectionMatches } from "@codemirror/search";
 import { EditorState } from "@codemirror/state";
 import {
   EditorView,
@@ -70,6 +71,7 @@ export function Advanced(p) {
               modal ? vim({ status: true }) : [],
               history(),
               drawSelection(),
+              highlightSelectionMatches(),
               keymap.of([...defaultKeymap, ...historyKeymap]),
               numbers ? lineNumbers() : [],
               wrap ? EditorView.lineWrapping : [],
