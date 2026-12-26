@@ -233,6 +233,9 @@ Section "Install"
   Call EnsureMdpeekWritable
   File "${BINARY}"
   File "${ICONFILE}"
+  ; Keep only the installed version's base for signed differential updates.
+  Delete "$INSTDIR\update-base.bin"
+  CopyFiles /SILENT "$EXEPATH" "$INSTDIR\update-base.bin"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   WriteRegStr HKLM "${MANUPRODUCTKEY}" "" "$INSTDIR"
@@ -294,6 +297,7 @@ Section "Uninstall"
     ${EndIf}
   ${EndIf}
 
+  Delete "$INSTDIR\update-base.bin"
   Delete "$INSTDIR\icon.ico"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
