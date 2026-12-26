@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Switch between cleaner tabs without numbered prefixes on untitled files. Tabs stay separate in narrow windows.
 - Open a blank Excalidraw canvas immediately and choose a file location when you save.
 - Use simpler file menus and a sidebar that shows Outline and Tasks only for Markdown documents.
+- Keep newer edits when a save retry or reload is still in progress. Markdown, code and CSV files now retain their original Unicode encoding and Windows line endings.
+- Move selected lines to the end of a file without losing the selection. In the classic preview, checking a task after a wiki link now updates the correct line.
+- Folder scans skip symbolic links to avoid loops and results outside the workspace. Saving a file opened through a symbolic link preserves the link.
 
 ## [4.6.0] - 2026-12-26
 

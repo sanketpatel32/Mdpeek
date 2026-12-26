@@ -15,7 +15,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     command::{Command, CommandGroup, CommandItem, CommandState},
-    dialog::DialogFooter,
+    dialog::{Dialog, DialogFooter},
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     list::ListItem,
@@ -445,6 +445,125 @@ fn quick_open_item(path: &StdPath) -> CommandItem {
         .action(Box::new(QuickOpenPick))
 }
 
+fn unsaved_dialog(dialog: Dialog, message: String, width: Pixels) -> Dialog {
+    dialog
+        .title("Unsaved changes")
+        .centered()
+        .w(width)
+        .content(move |content, _, _| content.child(div().text_sm().child(message.clone())))
+}
+
+fn unsaved_footer() -> DialogFooter {
+    DialogFooter::new().flex_wrap().child(
+        Button::new("unsaved-cancel")
+            .outline()
+            .label("Cancel")
+            .on_click(|_, window, cx| window.close_dialog(cx)),
+    )
+}
+
+fn sized_command(
+    command: &Entity<CommandState>,
+    window: &Window,
+    header: f32,
+    min: f32,
+) -> Command {
+    Command::new(command)
+        .w_full()
+        .max_h((window.viewport_size().height - px(header)).clamp(px(min), px(350.)))
+        .bordered(false)
+}
+
+fn open_command_dialog(
+    command: &Entity<CommandState>,
+    select_first: bool,
+    chrome: impl Fn(Dialog) -> Dialog + 'static,
+    window: &mut Window,
+    cx: &mut Context<Mdpeek>,
+    body: impl Fn(WeakEntity<Mdpeek>, &Entity<CommandState>, &mut Window, &mut App) -> Command + 'static,
+) {
+    command.update(cx, |command, cx| {
+        command.set_query("", window, cx);
+        if select_first {
+            command.set_selected_index(Some(Default::default()), window, cx);
+        }
+    });
+    let command = command.clone();
+    let owner = cx.weak_entity();
+    let focus_on_mount = Rc::new(Cell::new(true));
+    let body = Rc::new(body);
+    window.open_dialog(cx, move |dialog, _, _| {
+        let command = command.clone();
+        let focus_on_mount = focus_on_mount.clone();
+        let body = body.clone();
+        let owner = owner.clone();
+        chrome(dialog).content(move |content, window, cx| {
+            if focus_on_mount.replace(false) {
+                let command = command.clone();
+                window.defer(cx, move |window, cx| {
+                    command.read(cx).focus_handle(cx).focus(window, cx);
+                });
+            }
+            content.child(body(owner.clone(), &command, window, cx))
+        })
+    });
+}
+
+fn open_picker(
+    command: &Entity<CommandState>,
+    select_first: bool,
+    window: &mut Window,
+    cx: &mut Context<Mdpeek>,
+    body: impl Fn(WeakEntity<Mdpeek>, &Entity<CommandState>, &mut App) -> Command + 'static,
+) {
+    open_command_dialog(
+        command,
+        select_first,
+        |dialog| dialog.close_button(false).p_0(),
+        window,
+        cx,
+        move |owner, command, _, cx| body(owner, command, cx),
+    );
+}
+
+fn compact_command(command: &Entity<CommandState>, cx: &App, placeholder: &'static str) -> Command {
+    Command::new(command)
+        .w(px(560.))
+        .bordered(false)
+        .rounded(cx.theme().radius_lg)
+        .placeholder(placeholder)
+}
+
+fn close_dialog_then(
+    owner: WeakEntity<Mdpeek>,
+    window: &mut Window,
+    cx: &mut App,
+    action: impl FnOnce(&mut Mdpeek, &mut Window, &mut Context<Mdpeek>) + 'static,
+) {
+    window.close_dialog(cx);
+    window.defer(cx, move |window, cx| {
+        _ = owner.update(cx, |this, cx| action(this, window, cx));
+    });
+}
+
+fn choose_output_path(
+    dir: &StdPath,
+    name: &str,
+    cx: &mut App,
+) -> impl Future<Output = Option<PathBuf>> + use<> {
+    let receiver = cx.prompt_for_new_path(dir, Some(name));
+    async move { receiver.await.ok().into_iter().flatten().flatten().next() }
+}
+
+fn export_start_dir(document: &DocumentView) -> PathBuf {
+    document
+        .path
+        .as_ref()
+        .and_then(|path| path.parent().map(|parent| parent.to_path_buf()))
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .unwrap_or_else(std::env::temp_dir)
+}
+
 impl Mdpeek {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, initial_paths: &[PathBuf]) -> Self {
         window.zoom_window();
@@ -638,51 +757,34 @@ impl Mdpeek {
         window.open_dialog(cx, move |dialog, _, _| {
             let save_owner = owner.clone();
             let discard_owner = owner.clone();
-            let message = message.clone();
-            dialog
-                .title("Unsaved changes")
-                .centered()
-                .w(px(460.))
-                .content(move |content, _, _cx| {
-                    content.child(div().text_sm().child(message.clone()))
-                })
-                .footer(
-                    DialogFooter::new()
-                        .flex_wrap()
-                        .child(
-                            Button::new("quit-cancel")
-                                .outline()
-                                .label("Cancel")
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                }),
-                        )
-                        .child(
-                            Button::new("quit-discard")
-                                .outline()
-                                .label("Quit without saving")
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    _ = discard_owner.update(cx, |this, cx| {
-                                        this.quitting = true;
-                                        this.persist(cx);
-                                        cx.quit();
-                                    });
-                                }),
-                        )
-                        .child(
-                            Button::new("quit-save-all")
-                                .primary()
-                                .disabled(untitled > 0 || annotated_pdfs > 0)
-                                .label("Save all & quit")
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    _ = save_owner.update(cx, |this, cx| {
-                                        this.save_all_and_quit(cx);
-                                    });
-                                }),
-                        ),
-                )
+            unsaved_dialog(dialog, message.clone(), px(460.)).footer(
+                unsaved_footer()
+                    .child(
+                        Button::new("quit-discard")
+                            .outline()
+                            .label("Quit without saving")
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                _ = discard_owner.update(cx, |this, cx| {
+                                    this.quitting = true;
+                                    this.persist(cx);
+                                    cx.quit();
+                                });
+                            }),
+                    )
+                    .child(
+                        Button::new("quit-save-all")
+                            .primary()
+                            .disabled(untitled > 0 || annotated_pdfs > 0)
+                            .label("Save all & quit")
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                _ = save_owner.update(cx, |this, cx| {
+                                    this.save_all_and_quit(cx);
+                                });
+                            }),
+                    ),
+            )
         });
     }
 
@@ -830,9 +932,9 @@ impl Mdpeek {
             .clone()
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_default();
-        let receiver = cx.prompt_for_new_path(&start, Some("Drawing.excalidraw"));
+        let receiver = choose_output_path(&start, "Drawing.excalidraw", cx);
         cx.spawn_in(window, async move |this, window| {
-            let Some(mut path) = receiver.await.ok().into_iter().flatten().flatten().next() else {
+            let Some(mut path) = receiver.await else {
                 return;
             };
             if path.extension().is_none() {
@@ -960,6 +1062,23 @@ impl Mdpeek {
         self.clear_status(cx);
     }
 
+    fn open_path_at_offset(
+        &mut self,
+        path: PathBuf,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let identity = file_identity(&path);
+        self.open_path(path, window, cx);
+        if let Some(index) = self.document_index(&identity, cx) {
+            self.space.documents[index].update(cx, |document, cx| {
+                document.reveal_offset(offset, window, cx);
+            });
+            self.focus_active(window, cx);
+        }
+    }
+
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(document) = self.space.documents.get(index).cloned() else {
             return;
@@ -1024,12 +1143,14 @@ impl Mdpeek {
         self.open_path_with_history(path, false, window, cx);
     }
 
-    fn close_other_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_tabs_in(
+        &mut self,
+        range: impl Iterator<Item = usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut skipped = 0;
-        for index in (0..self.space.documents.len()).rev() {
-            if index == self.space.active {
-                continue;
-            }
+        for index in range {
             if self.space.documents[index].read(cx).is_dirty() {
                 skipped += 1;
                 continue;
@@ -1039,34 +1160,29 @@ impl Mdpeek {
         if skipped > 0 {
             self.set_status(format!("Kept {skipped} modified tab(s) open"), cx);
         }
+    }
+
+    fn close_other_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.space.active;
+        self.close_tabs_in(
+            (0..self.space.documents.len())
+                .rev()
+                .filter(|index| *index != active),
+            window,
+            cx,
+        );
     }
 
     fn close_tabs_to_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut skipped = 0;
-        for index in ((self.space.active + 1)..self.space.documents.len()).rev() {
-            if self.space.documents[index].read(cx).is_dirty() {
-                skipped += 1;
-                continue;
-            }
-            self.close_tab(index, window, cx);
-        }
-        if skipped > 0 {
-            self.set_status(format!("Kept {skipped} modified tab(s) open"), cx);
-        }
+        self.close_tabs_in(
+            ((self.space.active + 1)..self.space.documents.len()).rev(),
+            window,
+            cx,
+        );
     }
 
     fn close_all_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut skipped = 0;
-        for index in (0..self.space.documents.len()).rev() {
-            if self.space.documents[index].read(cx).is_dirty() {
-                skipped += 1;
-                continue;
-            }
-            self.close_tab(index, window, cx);
-        }
-        if skipped > 0 {
-            self.set_status(format!("Kept {skipped} modified tab(s) open"), cx);
-        }
+        self.close_tabs_in((0..self.space.documents.len()).rev(), window, cx);
     }
 
     fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1126,56 +1242,35 @@ impl Mdpeek {
             let discard_owner = owner.clone();
             let save_document = document.clone();
             let discard_document = document.clone();
-            let message = message.clone();
-            dialog
-                .title("Unsaved changes")
-                .centered()
-                .w(px(440.))
-                .content(move |content, _, _cx| {
-                    content.child(div().text_sm().child(message.clone()))
-                })
-                .footer(
-                    DialogFooter::new()
-                        .flex_wrap()
-                        .child(
-                            Button::new("close-cancel")
-                                .outline()
-                                .label("Cancel")
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                }),
-                        )
-                        .child(
-                            Button::new("close-discard")
-                                .outline()
-                                .label("Don't save")
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    _ = discard_owner.update(cx, |this, cx| {
-                                        this.close_document_entity(
-                                            discard_document.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                }),
-                        )
-                        .child(
-                            Button::new("close-save")
-                                .primary()
-                                .label(if is_pdf { "Save copy" } else { "Save" })
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    _ = save_owner.update(cx, |this, cx| {
-                                        this.save_and_close_document(
-                                            save_document.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                }),
-                        ),
-                )
+            unsaved_dialog(dialog, message.clone(), px(440.)).footer(
+                unsaved_footer()
+                    .child(
+                        Button::new("close-discard")
+                            .outline()
+                            .label("Don't save")
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                _ = discard_owner.update(cx, |this, cx| {
+                                    this.close_document_entity(
+                                        discard_document.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }),
+                    )
+                    .child(
+                        Button::new("close-save")
+                            .primary()
+                            .label(if is_pdf { "Save copy" } else { "Save" })
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                _ = save_owner.update(cx, |this, cx| {
+                                    this.save_and_close_document(save_document.clone(), window, cx);
+                                });
+                            }),
+                    ),
+            )
         });
     }
 
@@ -1262,17 +1357,11 @@ impl Mdpeek {
             return;
         }
         let title = document.read(cx).title().to_string();
-        let start_dir = document
-            .read(cx)
-            .path
-            .as_ref()
-            .and_then(|path| path.parent().map(|parent| parent.to_path_buf()))
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-            .unwrap_or_else(std::env::temp_dir);
-        let receiver = cx.prompt_for_new_path(&start_dir, Some(title.as_str()));
+        let start_dir = export_start_dir(document.read(cx));
+        let receiver = choose_output_path(&start_dir, &title, cx);
 
         cx.spawn_in(window, async move |this, window| {
-            let Some(path) = receiver.await.ok().into_iter().flatten().flatten().next() else {
+            let Some(path) = receiver.await else {
                 return;
             };
 
@@ -1392,13 +1481,16 @@ impl Mdpeek {
         }
     }
 
+    fn export_document(&mut self, cx: &mut Context<Self>) -> Option<Entity<DocumentView>> {
+        let document = self.active_document()?;
+        self.can_export_text(document.read(cx).kind, cx)
+            .then_some(document)
+    }
+
     fn copy_active_html(&mut self, cx: &mut Context<Self>) {
-        let Some(document) = self.active_document() else {
+        let Some(document) = self.export_document(cx) else {
             return;
         };
-        if !self.can_export_text(document.read(cx).kind, cx) {
-            return;
-        }
         let (title, content) = document.read_with(cx, |document, cx| {
             (document.title().to_string(), document.value(cx))
         });
@@ -1409,24 +1501,18 @@ impl Mdpeek {
     }
 
     fn copy_active_plain_text(&mut self, cx: &mut Context<Self>) {
-        let Some(document) = self.active_document() else {
+        let Some(document) = self.export_document(cx) else {
             return;
         };
-        if !self.can_export_text(document.read(cx).kind, cx) {
-            return;
-        }
         let content = document.read_with(cx, |document, cx| document.value(cx));
         cx.write_to_clipboard(ClipboardItem::new_string(markdown_to_plain_text(&content)));
         self.set_status("Copied plain text", cx);
     }
 
     fn open_active_in_browser(&mut self, cx: &mut Context<Self>) {
-        let Some(document) = self.active_document() else {
+        let Some(document) = self.export_document(cx) else {
             return;
         };
-        if !self.can_export_text(document.read(cx).kind, cx) {
-            return;
-        }
         let (title, content, base_href) = document.read_with(cx, |document, cx| {
             (
                 document.title().to_string(),
@@ -1471,106 +1557,62 @@ impl Mdpeek {
         true
     }
 
-    fn export_active_html(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(document) = self.active_document() else {
+    fn export_active(
+        &mut self,
+        extension: &str,
+        label: &'static str,
+        render: impl FnOnce(&str, &str) -> Vec<u8> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.export_document(cx) else {
             return;
         };
-        if !self.can_export_text(document.read(cx).kind, cx) {
-            return;
-        }
         let title = document.read(cx).title().to_string();
         let content = document.read(cx).value(cx);
-        let start_dir = document
-            .read(cx)
-            .path
-            .as_ref()
-            .and_then(|path| path.parent().map(|parent| parent.to_path_buf()))
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-            .unwrap_or_else(std::env::temp_dir);
-        let file_name = format!("{}.html", title.trim_end_matches(".md"));
-        let receiver = cx.prompt_for_new_path(&start_dir, Some(file_name.as_str()));
+        let file_name = format!("{}.{extension}", title.trim_end_matches(".md"));
+        let receiver = choose_output_path(&export_start_dir(document.read(cx)), &file_name, cx);
 
         cx.spawn_in(window, async move |this, window| {
-            let Some(path) = receiver.await.ok().into_iter().flatten().flatten().next() else {
+            let Some(path) = receiver.await else {
                 return;
             };
-            let html = markdown_to_html_document(&title, &content);
-            let result = std::fs::write(&path, html);
+            let result = std::fs::write(&path, render(&title, &content));
             _ = this.update_in(window, |this, _, cx| match result {
                 Ok(()) => this.set_status(format!("Exported {}", path.display()), cx),
-                Err(error) => this.set_status(format!("Could not export HTML: {error}"), cx),
+                Err(error) => this.set_status(format!("Could not export {label}: {error}"), cx),
             });
         })
         .detach();
+    }
+
+    fn export_active_html(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.export_active(
+            "html",
+            "HTML",
+            |title, content| markdown_to_html_document(title, content).into_bytes(),
+            window,
+            cx,
+        );
     }
 
     fn export_active_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(document) = self.active_document() else {
-            return;
-        };
-        if !self.can_export_text(document.read(cx).kind, cx) {
-            return;
-        }
-        let title = document.read(cx).title().to_string();
-        let content = document.read(cx).value(cx);
-        let start_dir = document
-            .read(cx)
-            .path
-            .as_ref()
-            .and_then(|path| path.parent().map(|parent| parent.to_path_buf()))
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-            .unwrap_or_else(std::env::temp_dir);
-        let file_name = format!("{}.txt", title.trim_end_matches(".md"));
-        let receiver = cx.prompt_for_new_path(&start_dir, Some(file_name.as_str()));
-
-        cx.spawn_in(window, async move |this, window| {
-            let Some(path) = receiver.await.ok().into_iter().flatten().flatten().next() else {
-                return;
-            };
-            let text = markdown_to_plain_text(&content);
-            let result = std::fs::write(&path, text);
-            _ = this.update_in(window, |this, _, cx| match result {
-                Ok(()) => this.set_status(format!("Exported {}", path.display()), cx),
-                Err(error) => this.set_status(format!("Could not export text: {error}"), cx),
-            });
-        })
-        .detach();
+        self.export_active(
+            "txt",
+            "text",
+            |_, content| markdown_to_plain_text(content).into_bytes(),
+            window,
+            cx,
+        );
     }
 
     fn export_active_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(document) = self.active_document() else {
-            return;
-        };
-        if self.save_pdf_copy(&document, false, window, cx) {
-            return;
-        }
-        if !self.can_export_text(document.read(cx).kind, cx) {
+        if let Some(document) = self.active_document()
+            && self.save_pdf_copy(&document, false, window, cx)
+        {
             return;
         }
-        let title = document.read(cx).title().to_string();
-        let content = document.read(cx).value(cx);
-        let start_dir = document
-            .read(cx)
-            .path
-            .as_ref()
-            .and_then(|path| path.parent().map(|parent| parent.to_path_buf()))
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-            .unwrap_or_else(std::env::temp_dir);
-        let file_name = format!("{}.pdf", title.trim_end_matches(".md"));
-        let receiver = cx.prompt_for_new_path(&start_dir, Some(file_name.as_str()));
-
-        cx.spawn_in(window, async move |this, window| {
-            let Some(path) = receiver.await.ok().into_iter().flatten().flatten().next() else {
-                return;
-            };
-            let pdf = markdown_to_pdf(&title, &content);
-            let result = std::fs::write(&path, pdf);
-            _ = this.update_in(window, |this, _, cx| match result {
-                Ok(()) => this.set_status(format!("Exported {}", path.display()), cx),
-                Err(error) => this.set_status(format!("Could not export PDF: {error}"), cx),
-            });
-        })
-        .detach();
+        self.export_active("pdf", "PDF", markdown_to_pdf, window, cx);
     }
 
     fn can_export_text(&mut self, kind: DocumentKind, cx: &mut Context<Self>) -> bool {
@@ -2149,10 +2191,6 @@ impl Mdpeek {
 
     fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let command = self.command_palette.clone();
-        command.update(cx, |command, cx| {
-            command.set_query("", window, cx);
-            command.set_selected_index(Some(Default::default()), window, cx);
-        });
         let markdown = self
             .active_document()
             .is_some_and(|document| document.read(cx).kind == DocumentKind::Markdown);
@@ -2169,58 +2207,34 @@ impl Mdpeek {
                     && (*row != 57 || update_ready)
             })
             .collect::<Vec<_>>();
-        let owner = cx.weak_entity();
-        let focus_on_mount = Rc::new(Cell::new(true));
-        window.open_dialog(cx, move |dialog, _, _| {
-            let command = command.clone();
-            let owner = owner.clone();
-            let focus_on_mount = focus_on_mount.clone();
-            let entries = entries.clone();
-            dialog
-                .w(px(560.))
-                .close_button(false)
-                .p_0()
-                .content(move |content, window, cx| {
-                    if focus_on_mount.replace(false) {
-                        let command = command.clone();
-                        window.defer(cx, move |window, cx| {
-                            command.read(cx).focus_handle(cx).focus(window, cx);
+        open_command_dialog(
+            &command,
+            true,
+            |dialog| dialog.w(px(560.)).close_button(false).p_0(),
+            window,
+            cx,
+            move |owner, command, window, cx| {
+                let rows = entries.iter().map(|(row, _)| *row).collect::<Vec<_>>();
+                sized_command(command, window, 120., 100.)
+                    .rounded(cx.theme().radius_lg)
+                    .placeholder("Run a command…")
+                    .items(entries.iter().map(|(_, (label, shortcut))| {
+                        CommandItem::new()
+                            .label(*label)
+                            .keywords([*shortcut])
+                            .icon(IconName::Search)
+                            .action(Box::new(CommandPalettePick))
+                    }))
+                    .on_confirm(move |index, window, cx| {
+                        let Some(&row) = rows.get(index.row) else {
+                            return;
+                        };
+                        close_dialog_then(owner.clone(), window, cx, move |this, window, cx| {
+                            this.run_command_palette_row(row, window, cx)
                         });
-                    }
-                    let confirm_owner = owner.clone();
-                    let rows = entries.iter().map(|(row, _)| *row).collect::<Vec<_>>();
-                    content.child(
-                        Command::new(&command)
-                            .w_full()
-                            .max_h(
-                                (window.viewport_size().height - px(120.))
-                                    .clamp(px(100.), px(350.)),
-                            )
-                            .bordered(false)
-                            .rounded(cx.theme().radius_lg)
-                            .placeholder("Run a command…")
-                            .items(entries.iter().map(|(_, (label, shortcut))| {
-                                CommandItem::new()
-                                    .label(*label)
-                                    .keywords([*shortcut])
-                                    .icon(IconName::Search)
-                                    .action(Box::new(CommandPalettePick))
-                            }))
-                            .on_confirm(move |index, window, cx| {
-                                let Some(&row) = rows.get(index.row) else {
-                                    return;
-                                };
-                                let confirm_owner = confirm_owner.clone();
-                                window.close_dialog(cx);
-                                window.defer(cx, move |window, cx| {
-                                    _ = confirm_owner.update(cx, |this, cx| {
-                                        this.run_command_palette_row(row, window, cx);
-                                    });
-                                });
-                            }),
-                    )
-                })
-        });
+                    })
+            },
+        );
     }
 
     fn run_command_palette_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2347,49 +2361,29 @@ impl Mdpeek {
             self.set_status("Open a document before inserting a snippet", cx);
             return;
         }
-        let command = self.snippet_picker.clone();
-        command.update(cx, |command, cx| {
-            command.set_query("", window, cx);
-        });
-        let owner = cx.weak_entity();
-        let focus_on_mount = Rc::new(Cell::new(true));
-        window.open_dialog(cx, move |dialog, _, _| {
-            let command = command.clone();
-            let owner = owner.clone();
-            let focus_on_mount = focus_on_mount.clone();
-            dialog
-                .close_button(false)
-                .p_0()
-                .content(move |content, window, cx| {
-                    if focus_on_mount.replace(false) {
-                        let command = command.clone();
-                        window.defer(cx, move |window, cx| {
-                            command.read(cx).focus_handle(cx).focus(window, cx);
+        open_picker(
+            &self.snippet_picker,
+            false,
+            window,
+            cx,
+            move |owner, command, cx| {
+                let confirm_owner = owner.clone();
+                compact_command(command, cx, "Insert Markdown snippet...")
+                    .items(snippet_entries().iter().map(|(label, content)| {
+                        CommandItem::new()
+                            .label(*label)
+                            .keywords([*content])
+                            .icon(IconName::Plus)
+                            .action(Box::new(SnippetPick))
+                    }))
+                    .on_confirm(move |index, window, cx| {
+                        _ = confirm_owner.update(cx, |this, cx| {
+                            this.insert_snippet(index.row, window, cx);
                         });
-                    }
-                    let confirm_owner = owner.clone();
-                    content.child(
-                        Command::new(&command)
-                            .w(px(560.))
-                            .bordered(false)
-                            .rounded(cx.theme().radius_lg)
-                            .placeholder("Insert Markdown snippet...")
-                            .items(snippet_entries().iter().map(|(label, content)| {
-                                CommandItem::new()
-                                    .label(*label)
-                                    .keywords([*content])
-                                    .icon(IconName::Plus)
-                                    .action(Box::new(SnippetPick))
-                            }))
-                            .on_confirm(move |index, window, cx| {
-                                _ = confirm_owner.update(cx, |this, cx| {
-                                    this.insert_snippet(index.row, window, cx);
-                                });
-                                window.close_dialog(cx);
-                            }),
-                    )
-                })
-        });
+                        window.close_dialog(cx);
+                    })
+            },
+        );
     }
 
     fn insert_snippet(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2406,63 +2400,39 @@ impl Mdpeek {
 
     fn open_template_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let templates = crate::templates::list_templates();
-        let command = self.templates_picker.clone();
-        command.update(cx, |command, cx| {
-            command.set_query("", window, cx);
-            command.set_selected_index(Some(Default::default()), window, cx);
-        });
-        let owner = cx.weak_entity();
-        let focus_on_mount = Rc::new(Cell::new(true));
-        window.open_dialog(cx, move |dialog, _, _| {
-            let command = command.clone();
-            let owner = owner.clone();
-            let focus_on_mount = focus_on_mount.clone();
-            let templates = templates.clone();
-            dialog
-                .close_button(false)
-                .p_0()
-                .content(move |content, window, cx| {
-                    if focus_on_mount.replace(false) {
-                        let command = command.clone();
-                        window.defer(cx, move |window, cx| {
-                            command.read(cx).focus_handle(cx).focus(window, cx);
-                        });
-                    }
-                    let confirm_owner = owner.clone();
-                    let confirm_templates = templates.clone();
-                    content.child(
-                        Command::new(&command)
-                            .w(px(560.))
-                            .bordered(false)
-                            .rounded(cx.theme().radius_lg)
-                            .placeholder("New document from template...")
-                            .items(templates.iter().map(|template| {
-                                CommandItem::new()
-                                    .label(template.name.clone())
-                                    .keywords([template
-                                        .path
-                                        .as_ref()
-                                        .map(|path| path.display().to_string())
-                                        .unwrap_or_else(|| "starter template".into())])
-                                    .icon(IconName::FileText)
-                                    .action(Box::new(TemplatePick))
-                            }))
-                            .on_confirm(move |index, window, cx| {
-                                let Some(template) = confirm_templates.get(index.row).cloned()
-                                else {
-                                    return;
-                                };
-                                let owner = confirm_owner.clone();
-                                window.close_dialog(cx);
-                                window.defer(cx, move |window, cx| {
-                                    _ = owner.update(cx, |this, cx| {
-                                        this.new_from_template(template, window, cx)
-                                    });
-                                });
-                            }),
-                    )
-                })
-        });
+        open_picker(
+            &self.templates_picker,
+            true,
+            window,
+            cx,
+            move |owner, command, cx| {
+                let confirm_owner = owner.clone();
+                let confirm_templates = templates.clone();
+                compact_command(command, cx, "New document from template...")
+                    .items(templates.iter().map(|template| {
+                        CommandItem::new()
+                            .label(template.name.clone())
+                            .keywords([template
+                                .path
+                                .as_ref()
+                                .map(|path| path.display().to_string())
+                                .unwrap_or_else(|| "starter template".into())])
+                            .icon(IconName::FileText)
+                            .action(Box::new(TemplatePick))
+                    }))
+                    .on_confirm(move |index, window, cx| {
+                        let Some(template) = confirm_templates.get(index.row).cloned() else {
+                            return;
+                        };
+                        close_dialog_then(
+                            confirm_owner.clone(),
+                            window,
+                            cx,
+                            move |this, window, cx| this.new_from_template(template, window, cx),
+                        );
+                    })
+            },
+        );
     }
 
     fn new_from_template(
@@ -2607,58 +2577,35 @@ impl Mdpeek {
             return;
         }
 
-        let command = self.version_picker.clone();
-        command.update(cx, |command, cx| {
-            command.set_query("", window, cx);
-            command.set_selected_index(Some(Default::default()), window, cx);
-        });
-        let owner = cx.weak_entity();
-        let focus_on_mount = Rc::new(Cell::new(true));
-        window.open_dialog(cx, move |dialog, _, _| {
-            let command = command.clone();
-            let owner = owner.clone();
-            let focus_on_mount = focus_on_mount.clone();
-            let versions = versions.clone();
-            dialog
-                .close_button(false)
-                .p_0()
-                .content(move |content, window, cx| {
-                    if focus_on_mount.replace(false) {
-                        let command = command.clone();
-                        window.defer(cx, move |window, cx| {
-                            command.read(cx).focus_handle(cx).focus(window, cx);
-                        });
-                    }
-                    let confirm_owner = owner.clone();
-                    let confirm_versions = versions.clone();
-                    content.child(
-                        Command::new(&command)
-                            .w(px(560.))
-                            .bordered(false)
-                            .rounded(cx.theme().radius_lg)
-                            .placeholder("Preview a saved version…")
-                            .items(versions.iter().map(|version| {
-                                CommandItem::new()
-                                    .label(crate::history::version_label(version))
-                                    .keywords([version.name.clone()])
-                                    .icon(IconName::Undo)
-                                    .action(Box::new(VersionPick))
-                            }))
-                            .on_confirm(move |index, window, cx| {
-                                let Some(version) = confirm_versions.get(index.row).cloned() else {
-                                    return;
-                                };
-                                let confirm_owner = confirm_owner.clone();
-                                window.close_dialog(cx);
-                                window.defer(cx, move |window, cx| {
-                                    _ = confirm_owner.update(cx, |this, cx| {
-                                        this.preview_version(version, window, cx);
-                                    });
-                                });
-                            }),
-                    )
-                })
-        });
+        open_picker(
+            &self.version_picker,
+            true,
+            window,
+            cx,
+            move |owner, command, cx| {
+                let confirm_owner = owner.clone();
+                let confirm_versions = versions.clone();
+                compact_command(command, cx, "Preview a saved version…")
+                    .items(versions.iter().map(|version| {
+                        CommandItem::new()
+                            .label(crate::history::version_label(version))
+                            .keywords([version.name.clone()])
+                            .icon(IconName::Undo)
+                            .action(Box::new(VersionPick))
+                    }))
+                    .on_confirm(move |index, window, cx| {
+                        let Some(version) = confirm_versions.get(index.row).cloned() else {
+                            return;
+                        };
+                        close_dialog_then(
+                            confirm_owner.clone(),
+                            window,
+                            cx,
+                            move |this, window, cx| this.preview_version(version, window, cx),
+                        );
+                    })
+            },
+        );
     }
 
     fn version_document(
@@ -2820,46 +2767,56 @@ impl Mdpeek {
         self.set_status(message, cx);
     }
 
+    fn edit_selection(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        unchanged: &'static str,
+        edit: impl FnOnce(&str, usize, usize) -> crate::editor_ops::EditResult,
+    ) {
+        let Some(document) = self
+            .active_document()
+            .filter(|doc| doc.read(cx).kind.is_text_editable())
+        else {
+            self.set_status("Open an editable text document first", cx);
+            return;
+        };
+        let (value, range) =
+            document.read_with(cx, |doc, cx| (doc.value(cx), doc.selected_range(cx)));
+        let result = edit(&value, range.start, range.end);
+        if result.text == value {
+            self.set_status(unchanged, cx);
+            return;
+        }
+        document.update(cx, |document, cx| {
+            document.apply_edit_result(result, window, cx);
+            document.focus_editor(window, cx);
+        });
+    }
+
     fn apply_line_operation(
         &mut self,
         operation: EditorLineOperation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(document) = self.active_document() else {
-            self.set_status("Open a document before editing lines", cx);
-            return;
-        };
-        let (kind, value, range) = document.read_with(cx, |document, cx| {
-            (
-                document.kind,
-                document.value(cx),
-                document.selected_range(cx),
-            )
-        });
-        if !kind.is_text_editable() {
-            self.set_status("Line operations require an editable text document", cx);
-            return;
-        }
-        let result = match operation {
-            EditorLineOperation::Duplicate => {
-                crate::editor_ops::duplicate_lines(&value, range.start, range.end)
-            }
-            EditorLineOperation::MoveUp => {
-                crate::editor_ops::move_lines(&value, range.start, range.end, true)
-            }
-            EditorLineOperation::MoveDown => {
-                crate::editor_ops::move_lines(&value, range.start, range.end, false)
-            }
-            EditorLineOperation::Join => crate::editor_ops::join_line(&value, range.start),
-        };
-        if result.text == value {
-            self.set_status("Line operation is not available here", cx);
-            return;
-        }
-        document.update(cx, |document, cx| {
-            document.apply_edit_result(result, window, cx);
-        });
+        self.edit_selection(
+            window,
+            cx,
+            "Line operation is not available here",
+            |value, start, end| match operation {
+                EditorLineOperation::Duplicate => {
+                    crate::editor_ops::duplicate_lines(value, start, end)
+                }
+                EditorLineOperation::MoveUp => {
+                    crate::editor_ops::move_lines(value, start, end, true)
+                }
+                EditorLineOperation::MoveDown => {
+                    crate::editor_ops::move_lines(value, start, end, false)
+                }
+                EditorLineOperation::Join => crate::editor_ops::join_line(value, start),
+            },
+        );
     }
 
     fn apply_markdown_format(
@@ -2902,31 +2859,14 @@ impl Mdpeek {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(document) = self.active_document() else {
-            self.set_status("Open a document before transforming text", cx);
-            return;
-        };
-        let (kind, value, range) = document.read_with(cx, |document, cx| {
-            (
-                document.kind,
-                document.value(cx),
-                document.selected_range(cx),
-            )
-        });
-        if !kind.is_text_editable() {
-            self.set_status("Text transforms require an editable text document", cx);
-            return;
-        }
-        let result =
-            crate::text_transform::apply_transform(&value, range.start, range.end, operation);
-        if result.text == value {
-            self.set_status("Text transform made no changes", cx);
-            return;
-        }
-        document.update(cx, |document, cx| {
-            document.apply_edit_result(result, window, cx);
-            document.focus_editor(window, cx);
-        });
+        self.edit_selection(
+            window,
+            cx,
+            "Text transform made no changes",
+            |value, start, end| {
+                crate::text_transform::apply_transform(value, start, end, operation)
+            },
+        );
     }
 
     fn open_go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2994,45 +2934,42 @@ impl Mdpeek {
         });
     }
 
-    fn go_to_line_without_window(&mut self, line: Option<usize>, cx: &mut Context<Self>) {
+    fn line_offset(
+        &mut self,
+        line: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> Option<(Entity<DocumentView>, usize)> {
         let Some(line) = line.filter(|line| *line > 0) else {
             self.set_status("Enter a valid line number", cx);
-            return;
+            return None;
         };
-        let Some(document) = self.active_document() else {
-            return;
-        };
+        let document = self.active_document()?;
         let offset = document.read_with(cx, |document, cx| {
             crate::editor_ops::line_start_offset(&document.value(cx), line)
         });
         let Some(offset) = offset else {
             self.set_status("Line number is outside the document", cx);
+            return None;
+        };
+        self.set_status(format!("Line {line}"), cx);
+        Some((document, offset))
+    }
+
+    fn go_to_line_without_window(&mut self, line: Option<usize>, cx: &mut Context<Self>) {
+        let Some((document, offset)) = self.line_offset(line, cx) else {
             return;
         };
         document.update(cx, |document, cx| document.select_offset(offset, cx));
-        self.set_status(format!("Line {line}"), cx);
     }
 
     fn go_to_line(&mut self, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(line) = line.filter(|line| *line > 0) else {
-            self.set_status("Enter a valid line number", cx);
-            return;
-        };
-        let Some(document) = self.active_document() else {
-            return;
-        };
-        let offset = document.read_with(cx, |document, cx| {
-            crate::editor_ops::line_start_offset(&document.value(cx), line)
-        });
-        let Some(offset) = offset else {
-            self.set_status("Line number is outside the document", cx);
+        let Some((document, offset)) = self.line_offset(line, cx) else {
             return;
         };
         document.update(cx, |document, cx| {
             document.reveal_offset(offset, window, cx);
             document.focus_editor(window, cx);
         });
-        self.set_status(format!("Line {line}"), cx);
     }
 
     fn open_table_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3543,84 +3480,61 @@ impl Mdpeek {
             return;
         }
         self.search_results.clear();
-        let command = self.workspace_search.clone();
-        command.update(cx, |command, cx| {
-            command.set_query("", window, cx);
-        });
-        let owner = cx.weak_entity();
-        let focus_on_mount = Rc::new(Cell::new(true));
-        window.open_dialog(cx, move |dialog, _, _| {
-            let command = command.clone();
-            let owner = owner.clone();
-            let focus_on_mount = focus_on_mount.clone();
-            dialog
-                .close_button(false)
-                .p_0()
-                .content(move |content, window, cx| {
-                    if focus_on_mount.replace(false) {
-                        let command = command.clone();
-                        window.defer(cx, move |window, cx| {
-                            command.read(cx).focus_handle(cx).focus(window, cx);
+        open_picker(
+            &self.workspace_search,
+            false,
+            window,
+            cx,
+            move |owner, command, cx| {
+                let query_owner = owner.clone();
+                let confirm_owner = owner.clone();
+                let results = owner
+                    .read_with(cx, |this, _| this.search_results.clone())
+                    .unwrap_or_default();
+                Command::new(command)
+                    .w(px(680.))
+                    .bordered(false)
+                    .rounded(cx.theme().radius_lg)
+                    .placeholder("Search workspace content...")
+                    .filterable(false)
+                    .items(results.iter().map(|result| {
+                        let name = result
+                            .path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("file");
+                        CommandItem::new()
+                            .label(format!("{}:{} — {}", name, result.line, result.text))
+                            .keywords([result.path.display().to_string()])
+                            .icon(IconName::Search)
+                            .action(Box::new(WorkspaceSearchPick))
+                    }))
+                    .on_query(move |query, _, cx| {
+                        _ = query_owner.update(cx, |this, cx| {
+                            let root = this.space.root_dir.clone().or_else(|| {
+                                this.active_document()
+                                    .and_then(|document| document.read(cx).path.clone())
+                                    .and_then(|path| {
+                                        path.parent().map(|parent| parent.to_path_buf())
+                                    })
+                            });
+                            this.search_results = root
+                                .as_deref()
+                                .map(|root| search_files(root, query, 100))
+                                .unwrap_or_default();
+                            cx.notify();
                         });
-                    }
-                    let query_owner = owner.clone();
-                    let confirm_owner = owner.clone();
-                    let results = owner
-                        .read_with(cx, |this, _| this.search_results.clone())
-                        .unwrap_or_default();
-                    content.child(
-                        Command::new(&command)
-                            .w(px(680.))
-                            .bordered(false)
-                            .rounded(cx.theme().radius_lg)
-                            .placeholder("Search workspace content...")
-                            .filterable(false)
-                            .items(results.iter().map(|result| {
-                                let name = result
-                                    .path
-                                    .file_name()
-                                    .and_then(|name| name.to_str())
-                                    .unwrap_or("file");
-                                CommandItem::new()
-                                    .label(format!("{}:{} — {}", name, result.line, result.text))
-                                    .keywords([result.path.display().to_string()])
-                                    .icon(IconName::Search)
-                                    .action(Box::new(WorkspaceSearchPick))
-                            }))
-                            .on_query(move |query, _, cx| {
-                                _ = query_owner.update(cx, |this, cx| {
-                                    let root = this.space.root_dir.clone().or_else(|| {
-                                        this.active_document()
-                                            .and_then(|document| document.read(cx).path.clone())
-                                            .and_then(|path| {
-                                                path.parent().map(|parent| parent.to_path_buf())
-                                            })
-                                    });
-                                    this.search_results = root
-                                        .as_deref()
-                                        .map(|root| search_files(root, query, 100))
-                                        .unwrap_or_default();
-                                    cx.notify();
-                                });
-                            })
-                            .on_confirm(move |index, window, cx| {
-                                _ = confirm_owner.update(cx, |this, cx| {
-                                    if let Some(result) =
-                                        this.search_results.get(index.row).cloned()
-                                    {
-                                        this.open_path(result.path, window, cx);
-                                        if let Some(document) = this.active_document() {
-                                            document.update(cx, |document, cx| {
-                                                document.reveal_offset(result.offset, window, cx);
-                                            });
-                                        }
-                                    }
-                                });
-                                window.close_dialog(cx);
-                            }),
-                    )
-                })
-        });
+                    })
+                    .on_confirm(move |index, window, cx| {
+                        _ = confirm_owner.update(cx, |this, cx| {
+                            if let Some(result) = this.search_results.get(index.row).cloned() {
+                                this.open_path_at_offset(result.path, result.offset, window, cx);
+                            }
+                        });
+                        window.close_dialog(cx);
+                    })
+            },
+        );
     }
 
     fn open_markdown_buffers(&self, cx: &App) -> HashMap<PathBuf, String> {
@@ -3667,80 +3581,47 @@ impl Mdpeek {
         cx: &mut Context<Self>,
     ) {
         let command = cx.new(|cx| CommandState::new(window, cx));
-        let owner = cx.weak_entity();
         let tasks = Rc::new(tasks);
-        let focus_on_mount = Rc::new(Cell::new(true));
-        window.open_dialog(cx, move |dialog, _, _| {
-            let command = command.clone();
-            let owner = owner.clone();
-            let tasks = tasks.clone();
-            let root = root.clone();
-            let focus_on_mount = focus_on_mount.clone();
-            dialog
-                .title("Task Inbox")
-                .w(px(620.))
-                .content(move |content, window, cx| {
-                    if focus_on_mount.replace(false) {
-                        let command = command.clone();
-                        window.defer(cx, move |window, cx| {
-                            command.read(cx).focus_handle(cx).focus(window, cx);
+        open_command_dialog(
+            &command,
+            false,
+            |dialog| dialog.title("Task Inbox").w(px(620.)),
+            window,
+            cx,
+            move |owner, command, window, _| {
+                let confirm_tasks = tasks.clone();
+                let root = root.clone();
+                let empty_message = if tasks.is_empty() {
+                    "No unchecked Markdown tasks found in this workspace"
+                } else {
+                    "No matching tasks"
+                };
+                sized_command(command, window, 150., 90.)
+                    .placeholder("Filter by task or file…")
+                    .highlight_matches(true)
+                    .items(tasks.iter().map(|entry| {
+                        CommandItem::new()
+                            .label(format!(
+                                "{}:{} — {}",
+                                entry.relative_path.display(),
+                                entry.task.line,
+                                entry.task.text
+                            ))
+                            .action(Box::new(WorkspaceTaskPick))
+                    }))
+                    .empty(move |_, _, _| div().p_3().text_sm().child(empty_message))
+                    .on_confirm(move |index, window, cx| {
+                        let Some(entry) = confirm_tasks.get(index.row) else {
+                            return;
+                        };
+                        let path = root.join(&entry.relative_path);
+                        let offset = entry.task.source.start;
+                        close_dialog_then(owner.clone(), window, cx, move |this, window, cx| {
+                            this.open_path_at_offset(path, offset, window, cx)
                         });
-                    }
-                    let confirm_tasks = tasks.clone();
-                    let root = root.clone();
-                    let owner = owner.clone();
-                    let empty_message = if tasks.is_empty() {
-                        "No unchecked Markdown tasks found in this workspace"
-                    } else {
-                        "No matching tasks"
-                    };
-                    content.child(
-                        Command::new(&command)
-                            .w_full()
-                            .max_h(
-                                (window.viewport_size().height - px(150.)).clamp(px(90.), px(350.)),
-                            )
-                            .bordered(false)
-                            .placeholder("Filter by task or file…")
-                            .highlight_matches(true)
-                            .items(tasks.iter().map(|entry| {
-                                CommandItem::new()
-                                    .label(format!(
-                                        "{}:{} — {}",
-                                        entry.relative_path.display(),
-                                        entry.task.line,
-                                        entry.task.text
-                                    ))
-                                    .action(Box::new(WorkspaceTaskPick))
-                            }))
-                            .empty(move |_, _, _| div().p_3().text_sm().child(empty_message))
-                            .on_confirm(move |index, window, cx| {
-                                let Some(entry) = confirm_tasks.get(index.row) else {
-                                    return;
-                                };
-                                let path = root.join(&entry.relative_path);
-                                let offset = entry.task.source.start;
-                                let owner = owner.clone();
-                                window.close_dialog(cx);
-                                window.defer(cx, move |window, cx| {
-                                    _ = owner.update(cx, |this, cx| {
-                                        let identity = file_identity(&path);
-                                        this.open_path(path, window, cx);
-                                        if let Some(index) = this.document_index(&identity, cx) {
-                                            this.space.documents[index].update(
-                                                cx,
-                                                |document, cx| {
-                                                    document.reveal_offset(offset, window, cx);
-                                                },
-                                            );
-                                            this.focus_active(window, cx);
-                                        }
-                                    });
-                                });
-                            }),
-                    )
-                })
-        });
+                    })
+            },
+        );
     }
 
     fn open_backlinks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3794,81 +3675,47 @@ impl Mdpeek {
         cx: &mut Context<Self>,
     ) {
         let command = cx.new(|cx| CommandState::new(window, cx));
-        let owner = cx.weak_entity();
         let matches = Rc::new(matches);
-        let focus_on_mount = Rc::new(Cell::new(true));
-        window.open_dialog(cx, move |dialog, _, _| {
-            let command = command.clone();
-            let owner = owner.clone();
-            let matches = matches.clone();
-            let root = root.clone();
-            let focus_on_mount = focus_on_mount.clone();
-            dialog
-                .title("Find Backlinks")
-                .w(px(620.))
-                .content(move |content, window, cx| {
-                    if focus_on_mount.replace(false) {
-                        let command = command.clone();
-                        window.defer(cx, move |window, cx| {
-                            command.read(cx).focus_handle(cx).focus(window, cx);
+        open_command_dialog(
+            &command,
+            false,
+            |dialog| dialog.title("Find Backlinks").w(px(620.)),
+            window,
+            cx,
+            move |owner, command, window, _| {
+                let confirm_matches = matches.clone();
+                let empty_message = if matches.is_empty() {
+                    "No backlinks found in this workspace"
+                } else {
+                    "No matching backlinks"
+                };
+                sized_command(command, window, 150., 90.)
+                    .placeholder("Filter by file or link…")
+                    .highlight_matches(true)
+                    .items(matches.iter().map(|entry| {
+                        let relative = entry.path.strip_prefix(&root).unwrap_or(&entry.path);
+                        CommandItem::new()
+                            .label(format!(
+                                "{}:{} — {}",
+                                relative.display(),
+                                entry.line,
+                                entry.text
+                            ))
+                            .action(Box::new(BacklinkPick))
+                    }))
+                    .empty(move |_, _, _| div().p_3().text_sm().child(empty_message))
+                    .on_confirm(move |index, window, cx| {
+                        let Some(entry) = confirm_matches.get(index.row) else {
+                            return;
+                        };
+                        let path = entry.path.clone();
+                        let offset = entry.offset;
+                        close_dialog_then(owner.clone(), window, cx, move |this, window, cx| {
+                            this.open_path_at_offset(path, offset, window, cx)
                         });
-                    }
-                    let confirm_matches = matches.clone();
-                    let owner = owner.clone();
-                    let empty_message = if matches.is_empty() {
-                        "No backlinks found in this workspace"
-                    } else {
-                        "No matching backlinks"
-                    };
-                    content.child(
-                        Command::new(&command)
-                            .w_full()
-                            .max_h(
-                                (window.viewport_size().height - px(150.)).clamp(px(90.), px(350.)),
-                            )
-                            .bordered(false)
-                            .placeholder("Filter by file or link…")
-                            .highlight_matches(true)
-                            .items(matches.iter().map(|entry| {
-                                let relative =
-                                    entry.path.strip_prefix(&root).unwrap_or(&entry.path);
-                                CommandItem::new()
-                                    .label(format!(
-                                        "{}:{} — {}",
-                                        relative.display(),
-                                        entry.line,
-                                        entry.text
-                                    ))
-                                    .action(Box::new(BacklinkPick))
-                            }))
-                            .empty(move |_, _, _| div().p_3().text_sm().child(empty_message))
-                            .on_confirm(move |index, window, cx| {
-                                let Some(entry) = confirm_matches.get(index.row) else {
-                                    return;
-                                };
-                                let path = entry.path.clone();
-                                let offset = entry.offset;
-                                let owner = owner.clone();
-                                window.close_dialog(cx);
-                                window.defer(cx, move |window, cx| {
-                                    _ = owner.update(cx, |this, cx| {
-                                        let identity = file_identity(&path);
-                                        this.open_path(path, window, cx);
-                                        if let Some(index) = this.document_index(&identity, cx) {
-                                            this.space.documents[index].update(
-                                                cx,
-                                                |document, cx| {
-                                                    document.reveal_offset(offset, window, cx);
-                                                },
-                                            );
-                                            this.focus_active(window, cx);
-                                        }
-                                    });
-                                });
-                            }),
-                    )
-                })
-        });
+                    })
+            },
+        );
     }
 
     fn toggle_distraction_free(
@@ -3930,91 +3777,68 @@ impl Mdpeek {
         };
 
         let command = self.quick_open.clone();
-        command.update(cx, |command, cx| {
-            command.set_query("", window, cx);
-        });
-        let owner = cx.weak_entity();
-        let focus_on_mount = Rc::new(Cell::new(true));
-        window.open_dialog(cx, move |dialog, _, _| {
-            let command = command.clone();
-            let owner = owner.clone();
-            let focus_on_mount = focus_on_mount.clone();
-            let recent = recent.clone();
-            let other = other.clone();
-            dialog
-                .w(px(620.))
-                .close_button(false)
-                .p_0()
-                .content(move |content, window, cx| {
-                    if focus_on_mount.replace(false) {
-                        let command = command.clone();
-                        window.defer(cx, move |window, cx| {
-                            command.read(cx).focus_handle(cx).focus(window, cx);
-                        });
-                    }
-                    let confirm_owner = owner.clone();
-                    let recent_paths = recent.clone();
-                    let browse_owner = owner.clone();
-                    let other_paths = other.clone();
-                    content.child(
-                        Command::new(&command)
-                            .w_full()
-                            .max_h(
-                                (window.viewport_size().height - px(120.))
-                                    .clamp(px(100.), px(350.)),
-                            )
-                            .bordered(false)
-                            .rounded(cx.theme().radius_lg)
-                            .placeholder("Find a file…")
-                            .highlight_matches(true)
-                            .group(
-                                CommandGroup::new()
-                                    .label("Recent files")
-                                    .items(recent.iter().map(|path| quick_open_item(path))),
-                            )
-                            .group(
-                                CommandGroup::new()
-                                    .label(other_label)
-                                    .items(other.iter().map(|path| quick_open_item(path))),
-                            )
-                            .empty(|_, _, _| div().p_3().text_sm().child("No matching files"))
-                            .footer(move |_, _, cx| {
-                                let owner = browse_owner.clone();
-                                Button::new("browse-files")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::FolderOpen)
-                                    .label("Browse files…")
-                                    .on_click(move |_, window, cx| {
-                                        window.close_dialog(cx);
-                                        let owner = owner.clone();
-                                        window.defer(cx, move |window, cx| {
-                                            _ = owner.update(cx, |this, cx| {
-                                                this.open_file_action(window, cx);
-                                            });
-                                        });
-                                    })
-                                    .text_color(cx.theme().muted_foreground)
-                            })
-                            .on_confirm(move |index, window, cx| {
-                                let paths = if index.section == 0 {
-                                    &recent_paths
-                                } else {
-                                    &other_paths
-                                };
-                                if let Some(path) = paths.get(index.row).cloned() {
-                                    window.close_dialog(cx);
-                                    let owner = confirm_owner.clone();
-                                    window.defer(cx, move |window, cx| {
-                                        _ = owner.update(cx, |this, cx| {
-                                            this.open_path(path, window, cx);
-                                        });
-                                    });
-                                }
-                            }),
+        open_command_dialog(
+            &command,
+            false,
+            |dialog| dialog.w(px(620.)).close_button(false).p_0(),
+            window,
+            cx,
+            move |owner, command, window, cx| {
+                let confirm_owner = owner.clone();
+                let browse_owner = owner.clone();
+                let recent_paths = recent.clone();
+                let other_paths = other.clone();
+                sized_command(command, window, 120., 100.)
+                    .rounded(cx.theme().radius_lg)
+                    .placeholder("Find a file…")
+                    .highlight_matches(true)
+                    .group(
+                        CommandGroup::new()
+                            .label("Recent files")
+                            .items(recent.iter().map(|path| quick_open_item(path))),
                     )
-                })
-        });
+                    .group(
+                        CommandGroup::new()
+                            .label(other_label)
+                            .items(other.iter().map(|path| quick_open_item(path))),
+                    )
+                    .empty(|_, _, _| div().p_3().text_sm().child("No matching files"))
+                    .footer(move |_, _, cx| {
+                        Button::new("browse-files")
+                            .ghost()
+                            .small()
+                            .icon(IconName::FolderOpen)
+                            .label("Browse files…")
+                            .on_click({
+                                let owner = browse_owner.clone();
+                                move |_, window, cx| {
+                                    close_dialog_then(
+                                        owner.clone(),
+                                        window,
+                                        cx,
+                                        move |this, window, cx| this.open_file_action(window, cx),
+                                    );
+                                }
+                            })
+                            .text_color(cx.theme().muted_foreground)
+                    })
+                    .on_confirm(move |index, window, cx| {
+                        let paths = if index.section == 0 {
+                            &recent_paths
+                        } else {
+                            &other_paths
+                        };
+                        if let Some(path) = paths.get(index.row).cloned() {
+                            close_dialog_then(
+                                confirm_owner.clone(),
+                                window,
+                                cx,
+                                move |this, window, cx| this.open_path(path, window, cx),
+                            );
+                        }
+                    })
+            },
+        );
     }
 
     pub(crate) fn distraction_free(&self) -> bool {
@@ -4075,6 +3899,39 @@ impl Mdpeek {
             })
     }
 
+    fn mode_menu(
+        mut menu: PopupMenu,
+        owner: &WeakEntity<Self>,
+        current: ViewMode,
+        target: Option<Entity<DocumentView>>,
+    ) -> PopupMenu {
+        for mode in [ViewMode::Edit, ViewMode::Split, ViewMode::Preview] {
+            let owner = owner.clone();
+            let target = target.clone();
+            menu = menu.item(
+                PopupMenuItem::new(mode.label())
+                    .checked(current == mode)
+                    .on_click(move |_, window, cx| {
+                        _ = owner.update(cx, |app, cx| {
+                            if let Some(doc) = &target {
+                                if let Some(index) =
+                                    app.space.documents.iter().position(|tab| tab == doc)
+                                {
+                                    doc.update(cx, |doc, cx| doc.set_mode(mode, cx));
+                                    app.select_tab(index, window, cx);
+                                }
+                            } else if let Some(doc) = app.active_document() {
+                                doc.update(cx, |doc, cx| doc.set_mode(mode, cx));
+                                app.focus_active(window, cx);
+                                app.persist(cx);
+                            }
+                        });
+                    }),
+            );
+        }
+        menu
+    }
+
     fn view_menu(&self, current: ViewMode, cx: &Context<Self>) -> impl IntoElement {
         let owner = cx.weak_entity();
         let width = self.settings.page_width;
@@ -4087,22 +3944,7 @@ impl Mdpeek {
             .accessibility_label("Document view")
             .dropdown_menu(move |mut menu, _, _| {
                 menu = menu.scrollable(true);
-                for mode in [ViewMode::Edit, ViewMode::Split, ViewMode::Preview] {
-                    let owner = owner.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(mode.label())
-                            .checked(current == mode)
-                            .on_click(move |_, window, cx| {
-                                _ = owner.update(cx, |app, cx| {
-                                    if let Some(doc) = app.active_document() {
-                                        doc.update(cx, |doc, cx| doc.set_mode(mode, cx));
-                                        app.focus_active(window, cx);
-                                        app.persist(cx);
-                                    }
-                                });
-                            }),
-                    );
-                }
+                menu = Self::mode_menu(menu, &owner, current, None);
                 menu = menu.separator().label("Page width");
                 for option in PageWidth::ALL {
                     let owner = owner.clone();
@@ -4538,24 +4380,7 @@ impl Mdpeek {
         }
         if document.read(cx).kind == DocumentKind::Markdown {
             let current = document.read(cx).mode();
-            for mode in [ViewMode::Edit, ViewMode::Split, ViewMode::Preview] {
-                let owner = owner.clone();
-                let document = document.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(mode.label())
-                        .checked(current == mode)
-                        .on_click(move |_, window, cx| {
-                            _ = owner.update(cx, |app, cx| {
-                                if let Some(index) =
-                                    app.space.documents.iter().position(|tab| tab == &document)
-                                {
-                                    document.update(cx, |document, cx| document.set_mode(mode, cx));
-                                    app.select_tab(index, window, cx);
-                                }
-                            });
-                        }),
-                );
-            }
+            menu = Self::mode_menu(menu, &owner, current, Some(document.clone()));
             menu = menu.separator();
         }
         menu.item(
