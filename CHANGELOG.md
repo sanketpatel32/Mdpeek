@@ -7,8 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Close the window and reopen MDpeek to return to running terminals. Turn this off in Terminal tools or use Ctrl+Q to quit.
-- Download smaller Windows updates by reusing the installed executable and compressing only the patch. Remove the previous installer cache during upgrade.
+## [5.1.1] - 2026-12-27
+
+- Closing a window with a running terminal keeps the session alive. Launch MDpeek without a file to reconnect. Turn this off in Terminal tools or use Ctrl+Q to quit.
+- Future Windows updates can reuse the installed executable to download a smaller patch. The updater verifies the reconstructed installer and falls back to the full download when needed. Upgrading from v5.1.0 uses the regular installer and removes the old installer cache.
 
 ## [5.1.0] - 2026-12-27
 

@@ -5,6 +5,10 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      publish_tag:
+        description: Create this new tag and publish only after the packaged builds pass verification
+        required: false
+        type: string
       test_windows:
         description: Test the Windows installer on this revision without publishing
         type: boolean
@@ -25,7 +29,7 @@ jobs:
         os: ${{ fromJSON(inputs.test_windows && '["windows-latest"]' || inputs.macos_tag && '["macos-15-intel"]' || '["windows-latest","ubuntu-22.04","macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     env:
-      RELEASE_TAG: ${{ inputs.test_windows && 'v5.1.1' || inputs.macos_tag || github.ref_name }}
+      RELEASE_TAG: ${{ inputs.publish_tag || inputs.test_windows && 'v5.1.1' || inputs.macos_tag || github.ref_name }}
       TARGET: >-
         ${{ matrix.os == 'windows-latest' && 'x86_64-pc-windows-msvc' ||
             matrix.os == 'ubuntu-22.04' && 'x86_64-unknown-linux-gnu' ||
@@ -38,16 +42,25 @@ jobs:
       - name: Resolve version
         id: ver
         shell: bash
+        env:
+          CONFLICT: ${{ inputs.publish_tag && (inputs.test_windows || inputs.macos_tag != '') }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && ! "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
-            echo "Choose an existing release tag such as v3.4.1" >&2
+          if [[ "$CONFLICT" == true || ! "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "Choose one release mode and a tag such as v5.1.1" >&2
             exit 1
           fi
           echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.test_windows && github.sha || format('refs/tags/{0}', env.RELEASE_TAG) }}
+          ref: ${{ (inputs.test_windows || inputs.publish_tag) && github.sha || format('refs/tags/{0}', env.RELEASE_TAG) }}
+
+      - name: Match the new tag to the application version
+        if: inputs.publish_tag
+        shell: bash
+        run: |
+          grep -Fx "version = \"${RELEASE_TAG#v}\"" crates/mdpeek/Cargo.toml
+          grep -F "## [${RELEASE_TAG#v}] -" CHANGELOG.md
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -142,7 +155,7 @@ jobs:
         run: ./scripts/quality/upgrade.ps1 -Installer (Resolve-Path "artifacts/mdpeek-${{ steps.ver.outputs.version }}-setup.exe")
 
       - name: Sign Windows updater installer
-        if: runner.os == 'Windows' && github.event_name == 'push'
+        if: runner.os == 'Windows' && (github.event_name == 'push' || inputs.publish_tag)
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -154,7 +167,7 @@ jobs:
           done
 
       - name: Build Windows updater manifest
-        if: runner.os == 'Windows' && github.event_name == 'push'
+        if: runner.os == 'Windows' && (github.event_name == 'push' || inputs.publish_tag)
         shell: bash
         run: |
           VERSION='${{ steps.ver.outputs.version }}'
@@ -174,7 +187,7 @@ jobs:
           tar -C "target/${{ env.TARGET }}/release" -czf "artifacts/mdpeek-${{ steps.ver.outputs.version }}-${{ env.ASSET_OS }}.tar.gz" mdpeek TERMINAL-NOTICES.txt
 
       - name: Upload packages
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || inputs.publish_tag
         uses: actions/upload-artifact@v7
         with:
           name: mdpeek-${{ env.ASSET_OS }}
@@ -189,13 +202,30 @@ jobs:
         shell: bash
         run: gh release upload "$RELEASE_TAG" artifacts/*
 
-  publish:
-    if: github.event_name == 'push'
+  reconnect:
+    if: github.event_name == 'push' || inputs.publish_tag
     needs: package
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: mdpeek-windows-x64
+          path: artifacts
+      - name: Verify terminal reconnection in the packaged Windows build
+        shell: pwsh
+        run: |
+          Expand-Archive -Path 'artifacts/*-windows-x64.zip' -DestinationPath target/release
+          ./scripts/quality/reconnect.ps1
+
+  publish:
+    needs: reconnect
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      RELEASE_TAG: ${{ github.ref_name }}
+      RELEASE_TAG: ${{ inputs.publish_tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -224,6 +254,16 @@ jobs:
           for asset in "${packages[@]}" latest.json; do
             test -s "artifacts/$asset"
           done
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if git ls-remote --exit-code origin "refs/tags/$RELEASE_TAG" >/dev/null; then
+              git fetch origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+              test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$GITHUB_SHA"
+            else
+              git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+                tag -a "$RELEASE_TAG" "$GITHUB_SHA" -m "MDpeek $VERSION"
+              git push origin "refs/tags/$RELEASE_TAG"
+            fi
+          fi
           if draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null); then
             if [[ "$draft" == false ]]; then
               assets=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
