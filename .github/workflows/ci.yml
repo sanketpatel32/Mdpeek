@@ -118,6 +118,11 @@ jobs:
       - name: Build
         run: cargo build --locked --release -p mdpeek
 
+      - name: Verify automatic terminal reconnection
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/quality/reconnect.ps1
+
       - name: Benchmark desktop startup and memory
         if: runner.os == 'Windows'
         shell: pwsh

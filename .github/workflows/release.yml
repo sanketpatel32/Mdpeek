@@ -25,7 +25,7 @@ jobs:
         os: ${{ fromJSON(inputs.test_windows && '["windows-latest"]' || inputs.macos_tag && '["macos-15-intel"]' || '["windows-latest","ubuntu-22.04","macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     env:
-      RELEASE_TAG: ${{ inputs.test_windows && 'v5.1.0' || inputs.macos_tag || github.ref_name }}
+      RELEASE_TAG: ${{ inputs.test_windows && 'v5.1.1' || inputs.macos_tag || github.ref_name }}
       TARGET: >-
         ${{ matrix.os == 'windows-latest' && 'x86_64-pc-windows-msvc' ||
             matrix.os == 'ubuntu-22.04' && 'x86_64-unknown-linux-gnu' ||
@@ -113,6 +113,8 @@ jobs:
           if (-not $makensis) { $makensis = "C:\Program Files (x86)\NSIS\makensis.exe" }
           & $makensis "-DVERSION=$version" "-DOUTFILE=mdpeek-$version-setup.exe" "mdpeek.nsi"
           if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
+          & $makensis "-DUPDATE_IMAGE" "-DVERSION=$version" "-DOUTFILE=mdpeek-$version-update.exe" "mdpeek.nsi"
+          if ($LASTEXITCODE -ne 0) { throw "Creating update image failed" }
           Pop-Location
           Copy-Item "nsis-build/mdpeek-$version-setup.exe" "artifacts/mdpeek-$version-setup.exe"
 
@@ -147,7 +149,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           VERSION='${{ steps.ver.outputs.version }}'
-          npx --yes @tauri-apps/cli@2.13.1 signer sign --app-version "$VERSION" "artifacts/mdpeek-$VERSION-setup.exe"
+          for file in "artifacts/mdpeek-$VERSION-setup.exe" "nsis-build/mdpeek-$VERSION-update.exe"; do
+            npx --yes @tauri-apps/cli@2.13.1 signer sign --app-version "$VERSION" "$file"
+          done
 
       - name: Build Windows updater manifest
         if: runner.os == 'Windows' && github.event_name == 'push'
@@ -158,7 +162,7 @@ jobs:
             "$VERSION" \
             "artifacts/mdpeek-$VERSION-setup.exe.sig" \
             "mdpeek-$VERSION-setup.exe" \
-            artifacts/latest.json
+            artifacts/latest.json "nsis-build/mdpeek-$VERSION-update.exe.sig"
           rm "artifacts/mdpeek-$VERSION-setup.exe.sig"
 
       - name: Package Unix binary

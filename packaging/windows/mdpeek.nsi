@@ -1,7 +1,12 @@
 Unicode true
 ManifestDPIAware true
 ManifestDPIAwareness PerMonitorV2
-SetCompressor /SOLID lzma
+!ifdef UPDATE_IMAGE
+  ; The app reconstructs this signed image from its own executable.
+  SetCompress off
+!else
+  SetCompressor /SOLID lzma
+!endif
 
 !include MUI2.nsh
 !include FileFunc.nsh
@@ -233,9 +238,8 @@ Section "Install"
   Call EnsureMdpeekWritable
   File "${BINARY}"
   File "${ICONFILE}"
-  ; Keep only the installed version's base for signed differential updates.
+  ; Remove the v5.1.0 cache. Patches now use the installed program directly.
   Delete "$INSTDIR\update-base.bin"
-  CopyFiles /SILENT "$EXEPATH" "$INSTDIR\update-base.bin"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   WriteRegStr HKLM "${MANUPRODUCTKEY}" "" "$INSTDIR"

@@ -108,6 +108,10 @@ impl WebTerminal {
         Ok(Value::Null)
     }
 
+    pub fn running(&self) -> bool {
+        !self.engine.events.exited.load(Ordering::Acquire)
+    }
+
     pub fn frame(&mut self) -> Result<Option<Value>> {
         for _ in 0..8 {
             let Ok(bytes) = self.output.try_recv() else {
@@ -116,7 +120,7 @@ impl WebTerminal {
             self.engine.write(&bytes);
             self.dirty = true;
         }
-        let exited = self.engine.events.exited.load(Ordering::Acquire);
+        let exited = !self.running();
         if !self.dirty && self.exited == exited {
             return Ok(None);
         }

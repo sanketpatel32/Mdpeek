@@ -54,10 +54,15 @@ mod platform {
     struct Installer {
         url: String,
         signature: String,
-        #[serde(default)]
-        blocks: Vec<String>,
-        #[serde(default, rename = "deltaBase")]
-        delta_base: String,
+        #[serde(rename = "executablePatch")]
+        patch: Option<ExecutablePatch>,
+    }
+
+    #[derive(Deserialize)]
+    struct ExecutablePatch {
+        base: String,
+        bytes: u64,
+        signature: String,
     }
 
     pub struct PreparedUpdate {
@@ -151,38 +156,34 @@ mod platform {
         Ok(bytes)
     }
 
-    const BLOCK: usize = 4096;
-    const CACHE_LIMIT: usize = 64 * BLOCK;
-
-    // Fetch at most two ranges around the longest unchanged run. The final
-    // signature verification is authoritative, even when the cache matches.
-    fn reusable(bytes: &[u8], hashes: &[String]) -> Option<std::ops::Range<usize>> {
-        let mut start = 0;
-        let mut longest = 0..0;
-        for (index, (block, expected)) in bytes
-            .as_chunks::<BLOCK>()
-            .0
-            .iter()
-            .zip(hashes)
-            .take(64)
-            .enumerate()
-        {
-            if STANDARD.encode(Sha256::digest(block)) != *expected {
-                start = index + 1;
-            } else if index + 1 - start > longest.len() {
-                longest = start..index + 1;
-            }
-        }
-        (longest.len() >= 8).then_some(longest.start * BLOCK..longest.end * BLOCK)
+    fn signature_for(encoded: &str, version: &Version, filename: &str) -> Result<Signature> {
+        let signature = Signature::decode(&String::from_utf8(STANDARD.decode(encoded)?)?)?;
+        ensure!(
+            matches_signed_release(signature.trusted_comment(), version, filename),
+            "installer signature has the wrong release version"
+        );
+        Ok(signature)
     }
 
     fn reconstruct(base: &[u8], patch: &[u8]) -> Result<Vec<u8>> {
         ensure!(
-            patch.starts_with(b"MDP1") && patch.len() >= 36,
+            patch.starts_with(b"MDP2") && patch.len() > 36,
             "Invalid patch"
         );
         ensure!(patch[4..36] == Sha256::digest(base)[..], "Different base");
-        let mut input = &patch[36..];
+        // Limit both the expanded instruction stream and the final image.
+        let mut ops = Vec::new();
+        brotli_decompressor::Decompressor::new(&patch[36..], 16384)
+            .take(2 * MAX_INSTALLER_BYTES + 1)
+            .read_to_end(&mut ops)?;
+        ensure!(
+            ops.len() as u64 <= 2 * MAX_INSTALLER_BYTES,
+            "Patch is too large"
+        );
+        apply_ops(base, &ops)
+    }
+
+    fn apply_ops(base: &[u8], mut input: &[u8]) -> Result<Vec<u8>> {
         let mut output = Vec::new();
         while !input.is_empty() {
             ensure!(input.len() >= 8, "Truncated operation");
@@ -205,59 +206,33 @@ mod platform {
         Ok(output)
     }
 
-    fn differential(agent: &ureq::Agent, release: &Installer) -> Result<Vec<u8>> {
-        ensure!(!release.delta_base.is_empty(), "No patch");
-        let mut base = Vec::new();
-        File::open(
-            registered_install()
-                .context("No base")?
-                .join("update-base.bin"),
-        )?
-        .take(MAX_INSTALLER_BYTES)
-        .read_to_end(&mut base)?;
-        ensure!(
-            STANDARD.encode(Sha256::digest(&base)) == release.delta_base,
-            "Different base"
-        );
-        let patch = fetch(
-            agent,
-            &format!("{}.delta", release.url),
-            MAX_INSTALLER_BYTES,
-        )?;
-        reconstruct(&base, &patch)
-    }
-
-    fn partial(
+    fn differential(
         agent: &ureq::Agent,
         release: &Installer,
-        cache: &std::path::Path,
-    ) -> Result<Vec<u8>> {
-        let mut cached = Vec::new();
-        File::open(cache)?
-            .take(CACHE_LIMIT as u64)
-            .read_to_end(&mut cached)?;
-        let range = reusable(&cached, &release.blocks).context("No reusable blocks")?;
-        let request = |spec: String, limit: u64| -> Result<Vec<u8>> {
-            let mut response = agent.get(&release.url).header("Range", spec).call()?;
-            ensure!(response.status().as_u16() == 206, "Server ignored range");
-            Ok(response
-                .body_mut()
-                .with_config()
-                .limit(limit)
-                .read_to_vec()?)
-        };
-        let mut bytes = if range.start == 0 {
-            Vec::new()
-        } else {
-            request(format!("bytes=0-{}", range.start - 1), range.start as u64)?
-        };
-        ensure!(bytes.len() == range.start, "Incomplete prefix");
-        bytes.extend_from_slice(&cached[range.clone()]);
-        bytes.extend(request(
-            format!("bytes={}-", range.end),
-            MAX_INSTALLER_BYTES - range.end as u64,
-        )?);
-        Ok(bytes)
+        version: &Version,
+        key: &PublicKey,
+    ) -> Result<(String, Signature, Vec<u8>)> {
+        let patch = release.patch.as_ref().context("No patch")?;
+        ensure!(
+            (37..=MAX_INSTALLER_BYTES).contains(&patch.bytes),
+            "Invalid patch size"
+        );
+        let name = format!("mdpeek-{version}-update.exe");
+        let signature = signature_for(&patch.signature, version, &name)?;
+        let mut base = Vec::new();
+        File::open(std::env::current_exe()?)?
+            .take(MAX_INSTALLER_BYTES + 1)
+            .read_to_end(&mut base)?;
+        ensure!(
+            base.len() as u64 <= MAX_INSTALLER_BYTES
+                && STANDARD.encode(Sha256::digest(&base)) == patch.base,
+            "Different base"
+        );
+        let data = fetch(agent, &format!("{}.delta", release.url), patch.bytes + 1)?;
+        ensure!(data.len() as u64 == patch.bytes, "Incomplete patch");
+        let bytes = reconstruct(&base, &data)?;
+        key.verify(&bytes, &signature, false)?;
+        Ok((name, signature, bytes))
     }
 
     fn release_filename(version: &Version, url: &str) -> Result<String> {
@@ -320,7 +295,10 @@ mod platform {
             if file
                 .to_str()
                 .and_then(|n| n.strip_prefix("mdpeek-"))
-                .and_then(|n| n.strip_suffix("-setup.exe"))
+                .and_then(|n| {
+                    n.strip_suffix("-setup.exe")
+                        .or_else(|| n.strip_suffix("-update.exe"))
+                })
                 .is_some_and(|v| Version::parse(v).is_ok())
                 && installer.file_type().is_ok_and(|kind| kind.is_file())
                 && std::fs::remove_file(installer.path()).is_ok()
@@ -359,23 +337,19 @@ mod platform {
         let release = manifest.platforms.windows;
         let filename = release_filename(&version, &release.url)?;
         let public_key = PublicKey::from_base64(RELEASE_KEY)?;
-        let signature =
-            Signature::decode(&String::from_utf8(STANDARD.decode(&release.signature)?)?)?;
-        ensure!(
-            matches_signed_release(signature.trusted_comment(), &version, &filename),
-            "installer signature has the wrong release version"
-        );
-        let cache = crate::settings::config_dir().join("updater-blocks.bin");
-        let mut bytes = match differential(&agent, &release)
-            .or_else(|_| partial(&agent, &release, &cache))
-        {
-            Ok(candidate) if public_key.verify(&candidate, &signature, false).is_ok() => candidate,
-            _ => fetch(&agent, &release.url, MAX_INSTALLER_BYTES)
-                .context("could not download the installer")?,
-        };
-        public_key
-            .verify(&bytes, &signature, false)
-            .context("installer signature verification failed")?;
+        let (filename, signature, mut bytes) =
+            match differential(&agent, &release, &version, &public_key) {
+                Ok(update) => update,
+                Err(_) => {
+                    let signature = signature_for(&release.signature, &version, &filename)?;
+                    let bytes = fetch(&agent, &release.url, MAX_INSTALLER_BYTES)
+                        .context("could not download the installer")?;
+                    public_key
+                        .verify(&bytes, &signature, false)
+                        .context("installer signature verification failed")?;
+                    (filename, signature, bytes)
+                }
+            };
 
         let directory = tempfile::Builder::new()
             .prefix("mdpeek-update-")
@@ -405,12 +379,8 @@ mod platform {
             .verify(&bytes, &signature, false)
             .context("staged installer signature verification failed")?;
 
-        if !cache.is_symlink() {
-            let _ = crate::workspace::write_file_atomically(
-                &cache,
-                &bytes[..bytes.len().min(CACHE_LIMIT)],
-            );
-        }
+        // Legacy range updates were the only consumer of this local cache.
+        let _ = std::fs::remove_file(crate::settings::config_dir().join("updater-blocks.bin"));
         Ok(Some(PreparedUpdate {
             version: version.to_string(),
             installer,
@@ -424,29 +394,45 @@ mod platform {
         use super::*;
 
         #[test]
-        fn delta_roundtrip_and_invalid_ranges() {
-            let base = vec![42; 40000];
-            let mut patch = b"MDP1".to_vec();
-            patch.extend(Sha256::digest(&base));
-            patch.extend([255, 255, 255, 255, 1, 0, 0, 0, 13, 10, 0, 0, 0, 2, 0, 0, 0]);
-            assert_eq!(reconstruct(&base, &patch).unwrap(), [13, 42, 42]);
-            assert!(reconstruct(b"wrong", &patch).is_err());
-            patch[45..49].copy_from_slice(&50000u32.to_le_bytes());
-            assert!(reconstruct(&base, &patch).is_err());
-            assert!(reconstruct(&base, &patch[..40]).is_err());
+        fn delta_rejects_invalid_ranges() {
+            let base = [42; 16];
+            let mut ops = [255, 255, 255, 255, 1, 0, 0, 0, 13, 10, 0, 0, 0, 2, 0, 0, 0];
+            assert_eq!(apply_ops(&base, &ops).unwrap(), [13, 42, 42]);
+            ops[9..13].copy_from_slice(&50000u32.to_le_bytes());
+            assert!(apply_ops(&base, &ops).is_err());
+            assert!(apply_ops(&base, &ops[..4]).is_err());
+            assert!(apply_ops(&base, &ops[..8]).is_err());
+            assert!(apply_ops(&base, &[0; 8]).is_err());
         }
 
         #[test]
-        fn reusable_ranges_are_bounded_and_skip_changed_blocks() {
-            let mut bytes = vec![1; CACHE_LIMIT + BLOCK];
-            let hashes = bytes
-                .chunks_exact(BLOCK)
-                .map(|chunk| STANDARD.encode(Sha256::digest(chunk)))
-                .collect::<Vec<_>>();
-            bytes[BLOCK] = 0;
-            assert_eq!(reusable(&bytes, &hashes), Some(2 * BLOCK..CACHE_LIMIT));
-            assert_eq!(reusable(&bytes, &hashes[..7]), None);
-            assert_eq!(reusable(&bytes, &[]), None);
+        fn release_generator_roundtrips_moved_executable_sections() {
+            let dir = tempfile::tempdir().unwrap();
+            let base: Vec<u8> = (0u32..32768).flat_map(u32::to_le_bytes).collect();
+            let target = [
+                b"installer".as_slice(),
+                &base[65536..],
+                &base[..65536],
+                b"end",
+            ]
+            .concat();
+            let script =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/delta.mjs");
+            std::fs::write(dir.path().join("old"), &base).unwrap();
+            std::fs::write(dir.path().join("next"), &target).unwrap();
+            assert!(
+                std::process::Command::new("node")
+                    .arg(script)
+                    .current_dir(dir.path())
+                    .args(["old", "next", "patch", "next"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let patch = std::fs::read(dir.path().join("patch")).unwrap();
+            assert_eq!(reconstruct(&base, &patch).unwrap(), target);
+            assert!(reconstruct(b"other", &patch).is_err());
+            assert!(reconstruct(&base, &patch[..36]).is_err());
         }
 
         #[test]

@@ -40,7 +40,6 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     let mut detached: Option<crate::detach::Detached> = None;
-    let mut check_wake = Instant::now();
     let event_loop = EventLoopBuilder::<Message>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let updates = event_loop.create_proxy();
@@ -126,11 +125,11 @@ pub fn run() -> Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                if !app.dirty {
+                if !app.dirty && !app.shells.values().any(WebTerminal::running) {
                     *flow = ControlFlow::Exit;
                     return;
                 }
-                let _ = web.evaluate_script("window.requestQuit()");
+                let _ = web.evaluate_script("window.requestClose()");
             }
             Event::UserEvent(Message::Update(id, result)) => {
                 app.checking = false;
@@ -176,15 +175,18 @@ pub fn run() -> Result<()> {
                     return;
                 }
                 if msg["op"] == "detach" {
-                    let response=match crate::detach::Detached::start(&dir){
-                        Ok(owner) if !app.shells.is_empty()=>{
-                            detached=Some(owner);
-                            window.set_visible(false);
-                            json!({"id":id,"data":true})
-                        }
-                        _=>json!({"id":id,"error":"Start a shell first and resume any detached window."})
+                    let response = if detached.is_some() {
+                        json!({"id":id,"data":true})
+                    } else if !app.shells.values().any(WebTerminal::running) {
+                        json!({"id":id,"data":false})
+                    } else if let Ok(owner) = crate::detach::Detached::start(&dir) {
+                        detached = Some(owner);
+                        window.set_visible(false);
+                        json!({"id":id,"data":true})
+                    } else {
+                        json!({"id":id,"error":"Could not keep this window running. Resume any hidden MDpeek window or use Quit MDpeek to end these terminals."})
                     };
-                    let _=web.evaluate_script(&format!("window.reply({response})"));
+                    let _ = web.evaluate_script(&format!("window.reply({response})"));
                     return;
                 }
                 if msg["op"] == "window" {
@@ -255,21 +257,19 @@ pub fn run() -> Result<()> {
                 let _ = web.evaluate_script(&format!("window.reply({response})"));
             }
             Event::MainEventsCleared if !app.shells.is_empty() && Instant::now() >= tick => {
-                if let Some(owner)=&detached && Instant::now()>=check_wake {
-                    check_wake=Instant::now()+Duration::from_millis(200);
-                    if owner.requested() {
-                        detached=None;
-                        window.set_visible(true);
-                        window.set_minimized(false);
-                        window.set_focus();
-                    }
+                if detached.as_ref().is_some_and(crate::detach::Detached::requested) {
+                    detached = None;
+                    window.set_visible(true);
+                    window.set_minimized(false);
+                    window.set_focus();
                 }
                 for (id, shell) in &mut app.shells {
                     if let Ok(Some(frame)) = shell.frame() {
                         let _ = web.evaluate_script(&format!("window.frame({id},{frame})"));
                     }
                 }
-                tick = Instant::now() + Duration::from_millis(16);
+                let delay = if detached.is_some() { 100 } else { 16 };
+                tick = Instant::now() + Duration::from_millis(delay);
             }
             _ => {}
         }

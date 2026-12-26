@@ -1,4 +1,5 @@
 import { manageExtensions, runExtension } from "./extensions.js";
+import { load } from "./store.js";
 import { Advanced } from "./advanced.jsx";
 import { dictionary } from "./dictionary.js";
 import { decision, ask } from "./dialogs.js";
@@ -1444,6 +1445,7 @@ function actions(name) {
     run("Open file", () => open(), FolderOpen, "Ctrl O"),
     run("Open folder", folder, FolderOpen, "Ctrl Shift E"),
     run("Diagnostics", diagnostics, Code),
+    run("Quit MDpeek", () => window.requestQuit(), X, "Ctrl Q"),
     ...(d ? [run("View options", () => popup("View"), Eye)] : []),
     run(
       "Drawing gallery",
@@ -2231,7 +2233,7 @@ function App() {
               <Button
                 name="Close window"
                 icon={X}
-                click={() => window.requestQuit()}
+                click={() => window.requestClose()}
               />
             </div>
           </Show>
@@ -2737,20 +2739,8 @@ function App() {
                 Terminal tools
               </button>
               <button
-                title="Keep this window and its live shells running. Launch MDpeek without a file to reconnect."
-                onClick={async () => {
-                  if (
-                    (await decision(
-                      "Leave terminals running?",
-                      "The window will hide. Launch MDpeek without a file to resume your shells and scrollback. Quit ends them.",
-                      [["detach", "Detach"]],
-                    )) === "detach"
-                  ) {
-                    remember();
-                    update(true);
-                    call("detach").catch((e) => notify(e.message));
-                  }
-                }}
+                title="Hide this window and keep its shells running. Reopen MDpeek to return."
+                onClick={() => keepRunning(false)}
               >
                 Detach
               </button>
@@ -3290,6 +3280,25 @@ function App() {
     </main>
   );
 }
+let closing = false;
+async function keepRunning(close) {
+  if (closing || document.querySelector("dialog[open]")) return;
+  closing = true;
+  try {
+    if (!close || load("keep-terminals", true)) {
+      remember();
+      update(true);
+      if (await call("detach")) return;
+    }
+    if (close) await window.requestQuit();
+    else notify("No running terminals.");
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    closing = false;
+  }
+}
+window.requestClose = () => keepRunning(true);
 window.requestQuit = async () => {
   if (document.querySelector("dialog[open]")) return;
   for (const d of allTabs()) {

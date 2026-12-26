@@ -1,6 +1,6 @@
 [package]
 name = "mdpeek"
-version = "5.1.0"
+version = "5.1.1"
 description = "A quiet, fast native Markdown reader and editor"
 edition.workspace = true
 license.workspace = true
@@ -45,6 +45,7 @@ libc = "0.2"
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dependencies]
 minisign-verify = "0.3"
+brotli-decompressor = "6.4"
 semver = "1"
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry"] }
 

@@ -212,6 +212,16 @@ export function terminalTools(frame, paste, output) {
   for (const name of ["Default", "High contrast", "Grayscale", "Warm"])
     profile.append(element("option", name));
   profile.value = load("terminal-profile", "Default");
+  const keep = element("input", null, {
+    type: "checkbox",
+    checked: load("keep-terminals", true),
+  });
+  keep.onchange = () => store("keep-terminals", keep.checked);
+  const label = element(
+    "label",
+    " Keep running terminals when closing the window",
+  );
+  label.prepend(keep);
   profile.onchange = () => {
     store("terminal-profile", profile.value);
     applyProfile();
@@ -224,6 +234,11 @@ export function terminalTools(frame, paste, output) {
     shell,
     element("p", "Color profile"),
     profile,
+    label,
+    element(
+      "p",
+      "Reopen MDpeek without a file to return. Quit MDpeek (Ctrl+Q) ends your shells.",
+    ),
     element(
       "p",
       "Saved locally. Click to paste without running. Avoid saving credentials.",

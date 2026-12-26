@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Close the window and reopen MDpeek to return to running terminals. Turn this off in Terminal tools or use Ctrl+Q to quit.
+- Download smaller Windows updates by reusing the installed executable and compressing only the patch. Remove the previous installer cache during upgrade.
+
 ## [5.1.0] - 2026-12-27
 
 - Review a version timeline, restore individual changes and keep section headings visible as you scroll.

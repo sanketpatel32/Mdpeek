@@ -24,12 +24,15 @@ function Install-MdpeekTestBuild([string]$Path) {
     if ($proc.ExitCode -ne 0) { throw "Setup failed with code $($proc.ExitCode)" }
     return (Get-FileHash $program).Hash
 }
-node scripts/delta.mjs $old $Installer "$Installer.delta"
-if ($LASTEXITCODE -ne 0) { throw "Invalid update delta" }
 $baseline = Install-MdpeekTestBuild $old
-$updated = Install-MdpeekTestBuild $Installer
-if ((Get-FileHash "C:\Program Files\mdpeek\update-base.bin").Hash -ne (Get-FileHash $Installer).Hash) { throw "Update base missing" }
-if ($updated -ne (Get-FileHash "nsis-build/mdpeek.exe").Hash) { throw "Upgrade failed" }
-if ((Install-MdpeekTestBuild $old) -ne $baseline) { throw "Rollback failed" }
+$image = (Resolve-Path "nsis-build/mdpeek-$version-update.exe").Path
+node scripts/delta.mjs $program $image "$Installer.delta" $Installer
+if ($LASTEXITCODE -ne 0) { throw "Invalid update delta" }
+$expected = (Get-FileHash "nsis-build/mdpeek.exe").Hash
+foreach ($package in @($image, $Installer)) {
+    if ((Install-MdpeekTestBuild $package) -ne $expected) { throw "Upgrade failed for $package" }
+    if (Test-Path "C:\Program Files\mdpeek\update-base.bin") { throw "Old installer cache remained" }
+    if ((Install-MdpeekTestBuild $old) -ne $baseline) { throw "Rollback failed" }
+}
 $uninstall = Start-Process "C:\Program Files\mdpeek\uninstall.exe" -ArgumentList "/S" -PassThru -Wait -WindowStyle Hidden
 if ($uninstall.ExitCode -ne 0 -or (Test-Path $program)) { throw "Uninstall after rollback failed" }
